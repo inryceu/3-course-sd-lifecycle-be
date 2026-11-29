@@ -209,6 +209,51 @@ describe('Outbox core (e2e)', () => {
     expect((await get(later)).status).toBe('SENT');
   });
 
+  describe('ADD_COMMENT rows (KAN-69: every comment is its own intent)', () => {
+    const comment = (cardId: string, commentId: string) =>
+      service.enqueue(ds.manager, {
+        operation: 'ADD_COMMENT',
+        boardId,
+        cardId,
+        payload: { commentId, text: commentId },
+      });
+
+    it('are never coalesced', async () => {
+      const card = randomUUID();
+      const first = await comment(card, 'c1');
+      const second = await comment(card, 'c2');
+      expect(second.coalesced).toBe(false);
+      expect(second.id).not.toBe(first.id);
+      expect((await get(first.id)).payload).toMatchObject({ commentId: 'c1' });
+      expect((await get(second.id)).payload).toMatchObject({ commentId: 'c2' });
+    });
+
+    it('a failed comment row is retried, not superseded by a later comment', async () => {
+      const card = randomUUID();
+      const stale = await insert(card, 'ADD_COMMENT', 'IN_PROGRESS', {
+        lockedAgoMs: 60_000,
+        payload: { commentId: 'c1' },
+      });
+      await comment(card, 'c2');
+      await service.reclaimStale();
+      const row = await get(stale);
+      expect(row.status).toBe('PENDING');
+      expect(row.attempts).toBe(1);
+    });
+
+    it('requeue does not merge a later comment into the dead one', async () => {
+      const card = randomUUID();
+      const dead = await insert(card, 'ADD_COMMENT', 'DEAD', { payload: { commentId: 'c1' } });
+      const later = await comment(card, 'c2');
+      const requeued = await service.requeue(dead);
+      expect(requeued.status).toBe('PENDING');
+      expect(requeued.payload).toEqual({ commentId: 'c1' });
+      const other = await get(later.id);
+      expect(other.status).toBe('PENDING');
+      expect(other.payload).toMatchObject({ commentId: 'c2' });
+    });
+  });
+
   it('requeue is refused for non-DEAD rows and for rows blocked by an earlier DEAD row', async () => {
     const card = randomUUID();
     await insert(card, 'TRANSITION_ISSUE', 'DEAD');

@@ -7,8 +7,8 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-/** Operations the outbox can carry. Only `TRANSITION_ISSUE` is registered in T-35. */
-export type OutboxOperation = 'TRANSITION_ISSUE';
+/** Operations the outbox can carry: card moves (T-35) and comment mirrors (KAN-69). */
+export type OutboxOperation = 'TRANSITION_ISSUE' | 'ADD_COMMENT';
 
 /**
  * Lifecycle of one outbound intent:

@@ -2,7 +2,12 @@ import { NotFoundException } from '@nestjs/common';
 import { SyncOutboxEntity } from '../../../common/outbox/infrastructure/persistence/sync-outbox.entity';
 import { OutboxAttemptContext, OutboxHandlerResult } from '../../../common/outbox/outbox-handler';
 import { OutboxHandlerRegistry } from '../../../common/outbox/outbox-handler.registry';
-import { JiraClientError, JiraServerError, JiraTimeoutError } from '../domain/jira-gateway.errors';
+import {
+  JiraClientError,
+  JiraRateLimitedError,
+  JiraServerError,
+  JiraTimeoutError,
+} from '../domain/jira-gateway.errors';
 import { JiraStatusSyncOutboxHandler } from './jira-status-sync-outbox.handler';
 
 const status = (id: string, name: string) => ({
@@ -270,6 +275,18 @@ describe('JiraStatusSyncOutboxHandler', () => {
       retryable: false,
       errorCode: 'jira_not_found',
     });
+  });
+
+  it("passes the gateway's Retry-After to the worker (KAN-69)", async () => {
+    gateway.getIssue.mockRejectedValueOnce(new JiraRateLimitedError(30));
+    expect(failure(await handler.handle(row(), ctx()))).toEqual(
+      expect.objectContaining({ retryable: true, errorCode: 'rate_limited', delayMs: 30_000 }),
+    );
+
+    gateway.getIssue.mockRejectedValueOnce(new JiraRateLimitedError(null));
+    const result = failure(await handler.handle(row(), ctx()));
+    expect(result).toMatchObject({ retryable: true, errorCode: 'rate_limited' });
+    expect(result.delayMs).toBeUndefined();
   });
 
   it('dead-letters an invalid issue key without calling Jira', async () => {
