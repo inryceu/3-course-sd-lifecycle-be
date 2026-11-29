@@ -127,6 +127,8 @@ export class RealtimeGateway implements OnGatewayInit {
       },
       Math.max(0, expiresAt - Date.now()),
     );
+    // A client that drops before `connect` never emits `disconnect`; don't keep the process alive for it.
+    timer.unref();
     socket.once('disconnect', () => clearTimeout(timer));
   }
 

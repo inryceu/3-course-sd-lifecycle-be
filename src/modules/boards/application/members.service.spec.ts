@@ -224,5 +224,13 @@ describe('MembersService', () => {
         invitedBy: 'admin-id',
       });
     });
+
+    it('still returns the new member when the invite notification fails', async () => {
+      const { service, notifications } = setup();
+      (notifications.notifyUser as jest.Mock).mockRejectedValueOnce(new Error('db down'));
+      await expect(
+        service.invite('admin-id', 'board-id', 'test@example.com', BoardRole.VIEWER),
+      ).resolves.toMatchObject({ userId: 'user-2' });
+    });
   });
 });

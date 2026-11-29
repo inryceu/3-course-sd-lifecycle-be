@@ -1,4 +1,5 @@
 import {
+  Logger,
   BadRequestException,
   ConflictException,
   Inject,
@@ -28,6 +29,8 @@ export interface MemberView {
 
 @Injectable()
 export class MembersService {
+  private readonly logger = new Logger(MembersService.name);
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(BoardMembershipEntity)
@@ -97,12 +100,17 @@ export class MembersService {
 
     // Tells the invitee (bell + `notification.created` on `user:{id}`) so the board shows up.
     const board = await this.dataSource.getRepository(BoardEntity).findOneBy({ id: boardId });
-    await this.notifications.notifyUser(targetUser.id, boardId, 'board.invited', {
-      boardId,
-      boardTitle: board?.title ?? '',
-      role: saved.role,
-      invitedBy: actorId,
-    });
+    // The membership is committed; a failed notification must not turn the invite into an error.
+    try {
+      await this.notifications.notifyUser(targetUser.id, boardId, 'board.invited', {
+        boardId,
+        boardTitle: board?.title ?? '',
+        role: saved.role,
+        invitedBy: actorId,
+      });
+    } catch (error) {
+      this.logger.warn(`board.invited notification failed for board ${boardId}: ${String(error)}`);
+    }
 
     return {
       boardId: saved.boardId,
