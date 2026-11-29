@@ -9,12 +9,14 @@ on:
     branches: [main, dev]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: api-tests-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: '20'
   PNPM_VERSION: '9.0.0'
   BE_DIR: 3-course-sd-lifecycle-be
   FE_DIR: 3-course-sd-lifecycle-fe
@@ -66,7 +68,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: ${{ env.BE_DIR }}/.nvmrc
           cache: 'pnpm'
           cache-dependency-path: ${{ env.BE_DIR }}/pnpm-lock.yaml
 

@@ -1,3 +1,4 @@
+import { EntityManager } from 'typeorm';
 import { BoardRole, ColumnType } from '../domain/board-role';
 import { NotificationType } from '../infrastructure/persistence/notification.entity';
 
@@ -19,7 +20,14 @@ export interface ExternalCardMove {
   jiraIssueKey: string;
   columnId: string;
   position?: number;
+  /**
+   * Runs in the move's transaction, under the board lock, before anything else; `false` skips
+   * the move (result `skipped`) and keeps the caller's writes. The caller's own tables only.
+   */
+  precondition?: (manager: EntityManager) => Promise<boolean>;
 }
+
+export type ExternalMoveResult = 'moved' | 'unchanged' | 'not-found' | 'skipped';
 
 export interface ExternalUpsertResult {
   cardId: string;
@@ -54,7 +62,7 @@ export interface BoardsFacade {
    * moved to the end of `columnId` when it sits elsewhere. Publishes events with origin `jira`.
    */
   upsertCardFromExternal(input: ExternalCardInput): Promise<ExternalUpsertResult>;
-  moveCardFromExternal(input: ExternalCardMove): Promise<'moved' | 'unchanged' | 'not-found'>;
+  moveCardFromExternal(input: ExternalCardMove): Promise<ExternalMoveResult>;
   /**
    * Stores a notification for every Admin of the board and publishes `notification.created` for
    * each; returns how many were created.

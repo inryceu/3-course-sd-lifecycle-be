@@ -514,6 +514,8 @@ paths:
       tags: [cards]
       operationId: moveCard
       summary: Move a card to a column of the same board at a position (Member, Admin)
+      description: |
+        A `columnId` that is not a column of the card's board answers 404, like an unknown id.
       requestBody:
         required: true
         content:
@@ -824,6 +826,9 @@ paths:
       tags: [members]
       operationId: inviteMember
       summary: Invite a registered user by e-mail with a role (Admin)
+      description: |
+        Also stores a `board.invited` notification for the invitee (payload `boardId`,
+        `boardTitle`, `role`, `invitedBy`) and pushes it with `notification.created`.
       requestBody:
         required: true
         content:
@@ -892,6 +897,9 @@ paths:
       tags: [members]
       operationId: removeMember
       summary: Remove a member (Admin)
+      description: |
+        The removed user's card assignments on the board are cleared in the same transaction,
+        so they get no further deadline reminders for it.
       responses:
         '429':
           $ref: '#/components/responses/TooManyRequests'
@@ -1127,36 +1135,6 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-    post:
-      tags: [jira]
-      operationId: createJiraMapping
-      summary: Link a card to an existing Jira issue (Member, Admin)
-      x-implemented-in: T-25
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateJiraMappingRequest'
-      responses:
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-        '201':
-          description: Mapping
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/JiraMapping'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
 
   /jira/status-mappings:
     get:
@@ -1299,10 +1277,11 @@ paths:
       summary: Keep the Jira version or push the BoardSync version of a conflict (Admin)
       description: |
         `jira` reads the issue's current Jira status and moves the card to its column; nothing is
-        written to Jira. `boardsync` transitions the issue to the status of the conflict's
-        BoardSync column through the outbound status sync (one `sync_logs` row) and, when Jira
-        accepts it, moves the card back to that column. A conflict is resolved once; when the Jira
-        call fails the conflict stays unresolved.
+        written to Jira; when that Jira call fails the conflict stays unresolved. `boardsync`
+        resolves the conflict, moves the card back to the conflict's BoardSync column and queues
+        the matching Jira transition in the outbox in one transaction, without calling Jira in the
+        request; the worker sends it in the card's order and retries or dead-letters it like any
+        queued move. A conflict is resolved once.
       parameters:
         - name: conflictId
           in: path
@@ -1356,7 +1335,9 @@ paths:
       operationId: listJiraSyncLogs
       summary: Sync logs of a board, newest first (Admin)
       description: |
-        Returns paginated sync logs with optional status filter. Cursor-based pagination.
+        Returns paginated sync logs with optional status filter. Cursor-based pagination; a cursor
+        that is not a log of this board (for example one purged by the `SYNC_LOG_RETENTION_DAYS`
+        retention) answers 400.
       parameters:
         - $ref: '#/components/parameters/BoardIdQuery'
         - $ref: '#/components/parameters/Limit'
@@ -1718,6 +1699,10 @@ components:
           minLength: 8
           maxLength: 72
           format: password
+          description: |
+            8 to 72 characters and at most 72 bytes in UTF-8 (bcrypt ignores everything after
+            72 bytes), e.g. at most 36 Cyrillic letters. A longer password answers 400
+            `password must be at most 72 bytes in UTF-8`.
         displayName:
           type: string
           minLength: 1
@@ -2267,15 +2252,6 @@ components:
           type: string
         jiraProjectKey:
           type: string
-    CreateJiraMappingRequest:
-      type: object
-      required: [cardId, jiraIssueKey]
-      properties:
-        cardId:
-          type: string
-          format: uuid
-        jiraIssueKey:
-          type: string
     JiraConflict:
       type: object
       required:
@@ -2455,7 +2431,8 @@ components:
           type: object
           additionalProperties: true
           description: |
-            Per type. `jira.sync.failed` (a queued Jira move or comment mirror was dead-lettered;
+            Per type. `board.invited` (sent to the invitee) carries `boardId`, `boardTitle`,
+            `role` and `invitedBy` (user id). `jira.sync.failed` (a queued Jira move or comment mirror was dead-lettered;
             sent to the board Admins and to the member who moved the card or wrote the comment,
             also through `notification.created`)
             carries `outboxId`, `boardId`, `cardId`, `jiraIssueKey`, `operation`, `attempts` and

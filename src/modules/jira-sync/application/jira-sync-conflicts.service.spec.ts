@@ -1,6 +1,5 @@
-import { BadGatewayException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { JiraServerError } from '../domain/jira-gateway.errors';
-import { SyncStatus } from '../infrastructure/persistence/sync-log.entity';
 import { JiraSyncConflictsService } from './jira-sync-conflicts.service';
 
 const CREATED = new Date('2026-11-13T10:00:05.000Z');
@@ -42,18 +41,28 @@ function setup() {
   const gateway = {
     getIssue: jest.fn().mockResolvedValue({ id: '1', key: 'KAN-1', status: DONE }),
   };
-  const statusSync = {
-    push: jest.fn().mockResolvedValue({ status: SyncStatus.SUCCESS, reason: null }),
+  // The transaction's manager: claims the conflict like the repository does.
+  const manager = {
+    update: (_entity: unknown, where: unknown, values: Partial<typeof ROW>) =>
+      conflicts.update(where, values),
   };
-  const boards = { moveCardFromExternal: jest.fn().mockResolvedValue('moved') };
+  const boards = {
+    moveCardFromExternal: jest.fn(
+      async (input: { precondition?: (m: typeof manager) => Promise<boolean> }) =>
+        input.precondition && !(await input.precondition(manager)) ? 'skipped' : 'moved',
+    ),
+  };
+  const outbox = { enqueue: jest.fn().mockResolvedValue({ id: 'row-1', coalesced: false }) };
+  const worker = { kick: jest.fn() };
   const service = new JiraSyncConflictsService(
     conflicts as never,
     statusMappings as never,
     gateway as never,
-    statusSync as never,
     boards as never,
+    outbox as never,
+    worker as never,
   );
-  return { service, conflicts, statusMappings, gateway, statusSync, boards };
+  return { service, conflicts, statusMappings, gateway, boards, outbox, worker, manager };
 }
 
 describe('JiraSyncConflictsService.resolve', () => {
@@ -71,29 +80,46 @@ describe('JiraSyncConflictsService.resolve', () => {
       jiraIssueKey: 'KAN-1',
       columnId: 'col-done',
     });
-    expect(ctx.statusSync.push).not.toHaveBeenCalled();
+    expect(ctx.outbox.enqueue).not.toHaveBeenCalled();
     expect(view).toMatchObject({ resolution: 'jira', resolvedById: 'admin-1' });
     expect(view.resolvedAt).not.toBeNull();
   });
 
-  it('pushes the BoardSync version through the status sync, then moves the card', async () => {
+  it('queues the BoardSync version in the outbox and moves the card, in one transaction', async () => {
     const ctx = setup();
 
     const view = await ctx.service.resolve('admin-1', 'conflict-1', 'boardsync');
 
-    expect(ctx.statusSync.push).toHaveBeenCalledWith({
+    expect(ctx.boards.moveCardFromExternal).toHaveBeenCalledWith(
+      expect.objectContaining({ boardId: 'board-1', jiraIssueKey: 'KAN-1', columnId: 'col-done' }),
+    );
+    expect(ctx.outbox.enqueue).toHaveBeenCalledWith(ctx.manager, {
+      operation: 'TRANSITION_ISSUE',
       boardId: 'board-1',
       cardId: 'card-1',
-      issueKey: 'KAN-1',
-      fromColumnId: 'col-doing',
-      toColumnId: 'col-done',
+      actorId: 'admin-1',
+      payload: expect.objectContaining({
+        cardId: 'card-1',
+        jiraIssueKey: 'KAN-1',
+        fromColumnId: 'col-doing',
+        targetColumnId: 'col-done',
+        resolvesConflictId: 'conflict-1',
+      }) as unknown,
     });
-    expect(ctx.boards.moveCardFromExternal).toHaveBeenCalledWith({
-      boardId: 'board-1',
-      jiraIssueKey: 'KAN-1',
-      columnId: 'col-done',
-    });
+    expect(ctx.gateway.getIssue).not.toHaveBeenCalled();
+    expect(ctx.worker.kick).toHaveBeenCalled();
     expect(view).toMatchObject({ resolution: 'boardsync', resolvedById: 'admin-1' });
+  });
+
+  it('answers 409 and queues nothing when the conflict was already resolved', async () => {
+    const ctx = setup();
+    ctx.conflicts.update.mockResolvedValueOnce({ affected: 0 });
+
+    await expect(ctx.service.resolve('admin-1', 'conflict-1', 'boardsync')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(ctx.outbox.enqueue).not.toHaveBeenCalled();
+    expect(ctx.worker.kick).not.toHaveBeenCalled();
   });
 
   it('claims the conflict once; a resolved conflict answers 409', async () => {
@@ -104,21 +130,6 @@ describe('JiraSyncConflictsService.resolve', () => {
       ConflictException,
     );
     expect(ctx.gateway.getIssue).not.toHaveBeenCalled();
-  });
-
-  it('answers 502, leaves the card and reopens the conflict when the push fails', async () => {
-    const ctx = setup();
-    ctx.statusSync.push.mockResolvedValue({ status: SyncStatus.FAILED, reason: 'jira error' });
-
-    await expect(ctx.service.resolve('admin-1', 'conflict-1', 'boardsync')).rejects.toBeInstanceOf(
-      BadGatewayException,
-    );
-
-    expect(ctx.boards.moveCardFromExternal).not.toHaveBeenCalled();
-    expect(ctx.conflicts.update).toHaveBeenLastCalledWith(
-      { id: 'conflict-1' },
-      { resolution: 'jira', resolvedAt: null, resolvedById: null },
-    );
   });
 
   it('maps a Jira failure while keeping the Jira version to 502 and reopens the conflict', async () => {

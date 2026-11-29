@@ -21,4 +21,4 @@ Lab 5 integration is done locally, so one command must bring the whole system up
 
 - *Deviation from the ticket:* publishing the frontend image to GHCR is not done. AGENTS.md states that the CI is "cost-free" (no image pushes, no deployment) and that all development happens locally, so a publishing pipeline would contradict that rule. Building locally costs a slower first start (two multi-stage builds) and requires both repositories to be checked out side by side.
 - The backend process runs with `NODE_ENV=development` inside the compose stack although the image is the production target, because production mode requires `https://` redirect and Atlassian URLs (NFR-SEC-3). TLS for a real production setup is covered by T-39.
-- The `init-db/pg_hba.conf` trust rewrite of the dev compose is deliberately not used here; PostgreSQL's default password authentication applies.
+- No compose file rewrites `pg_hba.conf`; PostgreSQL's default password authentication applies (the dev compose's former `init-db` trust rewrite was removed in the v1.0.0 release audit).

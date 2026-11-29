@@ -633,6 +633,14 @@ describe('JiraGatewayHttpClient webhooks', () => {
     expect(refreshed.expirationDate).toBe('2026-11-01T00:00:00.000Z');
     expect(requests[2].method).toBe('PUT');
     expect(JSON.parse(requests[2].body)).toEqual({ webhookIds: [7] });
+
+    respond = () => ({ status: 202 });
+    await expect(
+      client.deleteWebhooks({ boardId: BOARD, webhookIds: [7] }),
+    ).resolves.toBeUndefined();
+    expect(requests[3].method).toBe('DELETE');
+    expect(requests[3].url).toContain('/rest/api/3/webhook');
+    expect(JSON.parse(requests[3].body)).toEqual({ webhookIds: [7] });
   });
 });
 

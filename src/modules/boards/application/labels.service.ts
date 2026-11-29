@@ -83,42 +83,53 @@ export class LabelsService {
     );
   }
 
+  /**
+   * Attaches and detaches write the one `card_labels` row, so concurrent changes of a card's
+   * labels never overwrite each other; a no-op answers the current card without an event.
+   */
   async attachToCard(userId: string, cardId: string, labelId: string): Promise<CardView> {
-    const card = await this.cards.findOne({ where: { id: cardId }, relations: { labels: true } });
-    if (!card) throw new NotFoundException('Card not found');
-    await this.access.requireEditor(userId, card.boardId);
-
-    const label = await this.labels.findOne({ where: { id: labelId, boardId: card.boardId } });
+    const boardId = await this.cardBoardId(userId, cardId);
+    const label = await this.labels.findOne({ where: { id: labelId, boardId } });
     if (!label) throw new NotFoundException('Label not found');
 
-    if (!card.labels.some((l) => l.id === label.id)) {
-      card.labels.push(label);
-      const saved = await this.cards.save(card);
-      const view = toCardView(saved);
-      await this.events.publish(
-        createEvent('card.updated', {
-          boardId: card.boardId,
-          actorId: userId,
-          origin: 'user',
-          payload: toCardSnapshot(view),
-        }),
-      );
-      return view;
-    }
-    return toCardView(card);
+    const { raw } = await this.cards.manager
+      .createQueryBuilder()
+      .insert()
+      .into('card_labels', ['card_id', 'label_id'])
+      .values({ card_id: cardId, label_id: labelId })
+      .orIgnore()
+      .returning('card_id')
+      .execute();
+    // ON CONFLICT DO NOTHING returns no row when the label was already attached.
+    return this.cardView(userId, cardId, (raw as unknown[]).length > 0);
   }
 
   async detachFromCard(userId: string, cardId: string, labelId: string): Promise<CardView> {
-    const card = await this.cards.findOne({ where: { id: cardId }, relations: { labels: true } });
+    await this.cardBoardId(userId, cardId);
+    const { affected } = await this.cards.manager
+      .createQueryBuilder()
+      .delete()
+      .from('card_labels')
+      .where('card_id = :cardId AND label_id = :labelId', { cardId, labelId })
+      .execute();
+    return this.cardView(userId, cardId, (affected ?? 0) > 0);
+  }
+
+  private async cardBoardId(userId: string, cardId: string): Promise<string> {
+    const card = await this.cards.findOne({
+      where: { id: cardId },
+      select: { id: true, boardId: true },
+    });
     if (!card) throw new NotFoundException('Card not found');
     await this.access.requireEditor(userId, card.boardId);
+    return card.boardId;
+  }
 
-    const initialLength = card.labels.length;
-    card.labels = card.labels.filter((l) => l.id !== labelId);
-
-    if (card.labels.length !== initialLength) {
-      const saved = await this.cards.save(card);
-      const view = toCardView(saved);
+  private async cardView(userId: string, cardId: string, changed: boolean): Promise<CardView> {
+    const [card] = await this.cards.find({ where: { id: cardId }, relations: { labels: true } });
+    if (!card) throw new NotFoundException('Card not found');
+    const view = toCardView(card);
+    if (changed) {
       await this.events.publish(
         createEvent('card.updated', {
           boardId: card.boardId,
@@ -127,8 +138,7 @@ export class LabelsService {
           payload: toCardSnapshot(view),
         }),
       );
-      return view;
     }
-    return toCardView(card);
+    return view;
   }
 }

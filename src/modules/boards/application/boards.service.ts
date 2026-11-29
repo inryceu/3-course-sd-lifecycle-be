@@ -6,6 +6,7 @@ import { BoardRole, DEFAULT_COLUMNS } from '../domain/board-role';
 import { BoardMembershipEntity } from '../infrastructure/persistence/board-membership.entity';
 import { BoardEntity } from '../infrastructure/persistence/board.entity';
 import { BoardColumnEntity } from '../infrastructure/persistence/column.entity';
+import { NotificationEntity } from '../infrastructure/persistence/notification.entity';
 import { BoardAccessService } from './board-access.service';
 import { toBoardSnapshot } from './board-events';
 import { BoardDetailView, BoardView, toBoardDetailView, toBoardView } from './views';
@@ -90,14 +91,16 @@ export class BoardsService {
 
   async update(userId: string, boardId: string, input: UpdateBoardInput): Promise<BoardView> {
     const role = await this.access.requireAdmin(userId, boardId);
-    const board = await this.boards.findOne({ where: { id: boardId } });
-    if (!board) {
+    // Writes only the requested fields, so a concurrent update of other fields is kept.
+    const changes: Partial<Pick<BoardEntity, 'title' | 'description' | 'jiraProjectKey'>> = {};
+    if (input.title !== undefined) changes.title = input.title;
+    if (input.description !== undefined) changes.description = input.description;
+    if (input.jiraProjectKey !== undefined) changes.jiraProjectKey = input.jiraProjectKey;
+    if (Object.keys(changes).length > 0) await this.boards.update({ id: boardId }, changes);
+    const saved = await this.boards.findOne({ where: { id: boardId } });
+    if (!saved) {
       throw new NotFoundException('Board not found');
     }
-    if (input.title !== undefined) board.title = input.title;
-    if (input.description !== undefined) board.description = input.description;
-    if (input.jiraProjectKey !== undefined) board.jiraProjectKey = input.jiraProjectKey;
-    const saved = await this.boards.save(board);
 
     await this.events.publish(
       createEvent('board.updated', {
@@ -111,6 +114,14 @@ export class BoardsService {
 
   async remove(userId: string, boardId: string): Promise<void> {
     await this.access.requireAdmin(userId, boardId);
-    await this.boards.delete({ id: boardId });
+    await this.dataSource.transaction(async (manager) => {
+      // Notifications reference the board by plain id (no FK), so they go with it here.
+      await manager.delete(NotificationEntity, { boardId });
+      await manager.delete(BoardEntity, { id: boardId });
+    });
+    // Other modules (Jira sync) drop what they keep for the board.
+    await this.events.publish(
+      createEvent('board.deleted', { boardId, actorId: userId, payload: {} }),
+    );
   }
 }

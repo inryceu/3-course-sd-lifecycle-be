@@ -39,7 +39,16 @@ function fakeSocket(handshake: { auth?: object; headers?: Record<string, string>
     data: {} as Record<string, unknown>,
     join: jest.fn().mockResolvedValue(undefined),
     leave: jest.fn().mockResolvedValue(undefined),
-  } as unknown as Socket & { join: jest.Mock; leave: jest.Mock };
+    emit: jest.fn(),
+    disconnect: jest.fn(),
+    once: jest.fn(),
+  } as unknown as Socket & {
+    join: jest.Mock;
+    leave: jest.Mock;
+    emit: jest.Mock;
+    disconnect: jest.Mock;
+    once: jest.Mock;
+  };
 }
 
 /** Runs the namespace middleware registered by `afterInit` and returns the `next` argument. */
@@ -92,6 +101,48 @@ describe('RealtimeGateway handshake', () => {
     );
     expect(error).toBeUndefined();
     expect(auth.verifyToken).toHaveBeenCalledWith('from-header');
+  });
+});
+
+describe('RealtimeGateway token expiry', () => {
+  // A signed-looking JWT whose payload carries `exp`; the signature is checked by the (mocked) facade.
+  const jwtExpiringIn = (seconds: number) =>
+    [
+      'eyJhbGciOiJIUzI1NiJ9',
+      Buffer.from(JSON.stringify({ sub: 'u1', exp: Date.now() / 1000 + seconds })).toString(
+        'base64url',
+      ),
+      'sig',
+    ].join('.');
+
+  beforeEach(() => jest.useFakeTimers({ now: new Date('2026-11-29T12:00:00.000Z') }));
+  afterEach(() => jest.useRealTimers());
+
+  it('announces auth.expired and disconnects the socket when the token expires', async () => {
+    const { gw } = gateway();
+    const socket = fakeSocket({ auth: { token: jwtExpiringIn(2) } });
+    expect(await handshake(gw, socket)).toBeUndefined();
+
+    jest.advanceTimersByTime(1999);
+    expect(socket.disconnect).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(1);
+    expect(socket.emit).toHaveBeenCalledWith('auth.expired', {
+      expiredAt: '2026-11-29T12:00:02.000Z',
+    });
+    expect(socket.disconnect).toHaveBeenCalledWith(true);
+  });
+
+  it('cancels the expiry timer when the socket disconnects first', async () => {
+    const { gw } = gateway();
+    const socket = fakeSocket({ auth: { token: jwtExpiringIn(2) } });
+    await handshake(gw, socket);
+
+    const [event, onDisconnect] = socket.once.mock.calls[0] as [string, () => void];
+    expect(event).toBe('disconnect');
+    onDisconnect();
+    jest.advanceTimersByTime(5000);
+    expect(socket.disconnect).not.toHaveBeenCalled();
   });
 });
 

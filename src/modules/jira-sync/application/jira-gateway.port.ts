@@ -35,6 +35,8 @@ export interface JiraGateway {
   listWebhooks(input: ListWebhooksInput): Promise<ListWebhooksResult>;
   /** Extends the expiration of registered dynamic webhooks. */
   refreshWebhooks(input: RefreshWebhooksInput): Promise<RefreshWebhooksResult>;
+  /** Deregisters dynamic webhooks (Jira answers 202). */
+  deleteWebhooks(input: DeleteWebhooksInput): Promise<void>;
 }
 
 /** Input for listing the projects of the connected site. */
@@ -411,4 +413,14 @@ export interface RefreshWebhooksInput {
 export interface RefreshWebhooksResult {
   /** New expiration timestamp. */
   readonly expirationDate: string;
+}
+
+/** Input for deregistering dynamic webhooks. */
+export interface DeleteWebhooksInput {
+  /** Board whose Jira connection supplies the cloud id and token. */
+  readonly boardId: string;
+  /** Webhook ids to delete. */
+  readonly webhookIds: readonly number[];
+  /** Optional per-call budget, capped by the client's configured budget. */
+  readonly timeBudgetMs?: number;
 }

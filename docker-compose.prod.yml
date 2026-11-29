@@ -21,7 +21,6 @@ services:
     # (use `docker compose -f docker-compose.prod.yml exec postgres psql -U boardsync boardsync_prod`).
     volumes:
       - boardsync_postgres_prod_data:/var/lib/postgresql/data
-      - ./init-db:/docker-entrypoint-initdb.d:ro
     networks:
       - boardsync_prod_network
     healthcheck:

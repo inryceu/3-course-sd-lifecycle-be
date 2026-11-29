@@ -58,7 +58,7 @@ describe('BoardsService', () => {
     const publisher = events();
     const boards = repo<BoardEntity>({
       findOne: jest.fn().mockResolvedValue({ id: 'b1', title: 'old' }),
-      save: jest.fn().mockRejectedValue(new Error('write failed')),
+      update: jest.fn().mockRejectedValue(new Error('write failed')),
     });
     const service = new BoardsService(
       {} as DataSource,
@@ -85,7 +85,7 @@ describe('BoardsService', () => {
     };
     const boards = repo<BoardEntity>({
       findOne: jest.fn().mockResolvedValue({ ...saved }),
-      save: jest.fn().mockResolvedValue(saved),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     });
     const service = new BoardsService(
       {} as DataSource,
@@ -97,6 +97,7 @@ describe('BoardsService', () => {
 
     const view = await service.update('u', 'b1', { title: 'new' });
 
+    expect(boards.update).toHaveBeenCalledWith({ id: 'b1' }, { title: 'new' });
     expect(view.title).toBe('new');
     expect(view.myRole).toBe(BoardRole.ADMIN);
     expect(publisher.publish).toHaveBeenCalledTimes(1);
@@ -175,7 +176,10 @@ describe('ColumnsService', () => {
 describe('CardsService', () => {
   const column = { id: 'col', boardId: 'b' } as BoardColumnEntity;
   const cardRepo = (card: Partial<CardEntity> | null) =>
-    repo<CardEntity>({ findOne: jest.fn().mockResolvedValue(card), find: jest.fn() });
+    repo<CardEntity>({
+      findOne: jest.fn().mockResolvedValue(card),
+      find: jest.fn().mockResolvedValue(card ? [card] : []),
+    });
   const columnRepo = () =>
     repo<BoardColumnEntity>({ findOne: jest.fn().mockResolvedValue(column) });
 

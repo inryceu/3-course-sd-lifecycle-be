@@ -1,4 +1,4 @@
-import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { BOARDS_FACADE, BoardsFacade, BoardRole } from '../../boards';
@@ -68,6 +68,13 @@ export class JiraSyncLogsService {
       query.andWhere('l.status = :status', { status });
     }
     if (cursor) {
+      // A cursor that is gone (purged) or from another board would silently end the list.
+      const known = await this.logs
+        .createQueryBuilder('p')
+        .innerJoin('p.mapping', 'pm')
+        .where('p.id = :cursor AND pm.boardId = :boardId', { cursor, boardId })
+        .getExists();
+      if (!known) throw new BadRequestException('Unknown or expired cursor');
       query.andWhere(
         `(l.createdAt, l.id) < (SELECT p."createdAt", p.id FROM sync_logs p
             WHERE p.id = :cursor)`,

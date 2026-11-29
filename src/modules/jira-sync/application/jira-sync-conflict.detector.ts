@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { BOARDS_FACADE, BoardsFacade } from '../../boards';
 import { JiraIssueMappingEntity } from '../infrastructure/persistence/jira-issue-mapping.entity';
 import { SyncConflictLogEntity } from '../infrastructure/persistence/sync-conflict-log.entity';
@@ -104,10 +104,12 @@ export class JiraSyncConflictDetector {
   async noteJiraChange(
     ref: ConflictRef,
     change: JiraChange & { readonly statusId: string },
+    /** The caller's transaction, when it already holds the link's row lock. */
+    manager: Pick<EntityManager, 'query'> = this.links,
   ): Promise<DetectedConflict | null> {
     if (await this.isEcho(ref.linkId, change.statusId, change.at)) return null;
 
-    const [previous] = await this.links.query<Row[]>(
+    const [previous] = await manager.query<Row[]>(
       `WITH cur AS (
          SELECT id, last_board_move_at, last_board_column_id
            FROM jira_issue_mappings WHERE id = $1 FOR UPDATE
@@ -146,7 +148,11 @@ export class JiraSyncConflictDetector {
    * For a move that waited in the outbox: the conflict when Jira's last recorded change went to
    * another column at or after the move (or within the window before it). Jira wins.
    */
-  async overtakenBy(ref: ConflictRef, board: BoardChange): Promise<DetectedConflict | null> {
+  async overtakenBy(
+    ref: ConflictRef,
+    board: BoardChange,
+    windowMs = CONFLICT_WINDOW_MS,
+  ): Promise<DetectedConflict | null> {
     const link = await this.links.findOne({
       where: { id: ref.linkId },
       select: {
@@ -163,8 +169,7 @@ export class JiraSyncConflictDetector {
       at: new Date(link.lastJiraChangeAt),
     };
     const overtaken =
-      jira.columnId !== board.columnId &&
-      jira.at.getTime() >= board.at.getTime() - CONFLICT_WINDOW_MS;
+      jira.columnId !== board.columnId && jira.at.getTime() >= board.at.getTime() - windowMs;
     return overtaken ? { ...ref, board, jira } : null;
   }
 

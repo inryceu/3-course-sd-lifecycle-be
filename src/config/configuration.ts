@@ -12,6 +12,8 @@ export interface AppConfig {
   apiPrefix: string;
   frontendUrl: string;
   trustProxy: number;
+  /** Serve Swagger UI at `<prefix>/docs`: off in production unless `SWAGGER_ENABLED=true`. */
+  swaggerEnabled: boolean;
 }
 
 export interface JwtConfig {
@@ -28,6 +30,8 @@ export interface JiraConfig {
   authBaseUrl: string;
   apiBaseUrl: string;
   webhookUrl?: string;
+  /** Days a `sync_logs` row is kept (`SYNC_LOG_RETENTION_DAYS`). */
+  syncLogRetentionDays: number;
 }
 
 export interface CryptoConfig {
@@ -64,6 +68,10 @@ export const appConfig = registerAs('app', (): AppConfig => ({
   apiPrefix: process.env['API_PREFIX'] ?? 'api/v1',
   frontendUrl: process.env['FRONTEND_URL'],
   trustProxy: parseInt(process.env['TRUST_PROXY'] ?? '0', 10),
+  swaggerEnabled:
+    process.env['SWAGGER_ENABLED'] === undefined
+      ? process.env['NODE_ENV'] !== 'production'
+      : process.env['SWAGGER_ENABLED'] === 'true',
 }));
 
 export const databaseConfig = registerAs('database', (): DatabaseConfig => ({
@@ -97,6 +105,7 @@ export const jiraConfig = registerAs('jira', (): JiraConfig => ({
   authBaseUrl: process.env['JIRA_AUTH_BASE_URL'] ?? 'https://auth.atlassian.com',
   apiBaseUrl: process.env['JIRA_API_BASE_URL'] ?? 'https://api.atlassian.com',
   webhookUrl: process.env['JIRA_WEBHOOK_URL'],
+  syncLogRetentionDays: parseInt(process.env['SYNC_LOG_RETENTION_DAYS'] ?? '30', 10),
 }));
 
 /** `TOKEN_ENCRYPTION_KEY` is 32 bytes encoded as 64 hex characters (AES-256-GCM). */

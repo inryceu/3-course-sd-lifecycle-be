@@ -69,6 +69,8 @@ export class DeadlineRemindersService implements OnModuleInit, OnModuleDestroy {
         `UPDATE cards SET reminder_sent_at = $1
           WHERE assignee_id IS NOT NULL AND reminder_sent_at IS NULL
             AND deadline > $1 AND deadline <= $2
+            AND EXISTS (SELECT 1 FROM board_memberships m
+                         WHERE m.board_id = cards.board_id AND m.user_id = cards.assignee_id)
           RETURNING id, board_id, title, deadline, assignee_id`,
         [now, windowEnd],
       )) as [ClaimedCard[], number];
