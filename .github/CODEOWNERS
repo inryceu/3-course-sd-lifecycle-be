@@ -24,7 +24,6 @@
 /.github/workflows/                 @KyryloBB
 /Dockerfile                         @KyryloBB
 /docker-compose*.yml                @KyryloBB
-/init-db/                           @KyryloBB
 /scripts/setup-branch-protection.sh @KyryloBB
 
 # Contract and specs are agreed by every module owner.

@@ -9,6 +9,9 @@ on:
     - cron: '0 6 * * 1' # weekly; only the Dependency Audit job runs
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   PNPM_VERSION: '9.0.0'
 
@@ -140,7 +143,7 @@ jobs:
       - name: Run migrations against the Postgres service container
         run: pnpm migration:run
 
-      # Fails below the agreed thresholds: 70 % lines repo-wide (jest.config.js) and 85 % lines per
+      # Fails below the agreed thresholds: 75 % lines repo-wide (jest.config.js) and 85 % lines per
       # auth/jira-sync application service (scripts/check-service-coverage.mjs).
       - name: Run unit tests with coverage
         run: pnpm test:cov
@@ -219,6 +222,16 @@ jobs:
           tags: boardsync-backend:ci
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
+
+      # Init scripts run only on an empty data volume, so a broken one stays hidden on existing
+      # volumes. Both composes' Postgres must become healthy from scratch.
+      - name: Start Postgres from the dev and prod composes on empty volumes
+        run: |
+          mkdir -p secrets && printf ci > secrets/db_password.txt
+          for f in docker-compose.yml docker-compose.prod.yml; do
+            docker compose -f "$f" up -d --wait --wait-timeout 120 postgres
+            docker compose -f "$f" down -v
+          done
 
   audit:
     name: Dependency Audit
