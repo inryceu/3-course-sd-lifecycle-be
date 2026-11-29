@@ -133,8 +133,8 @@ docker compose --env-file .env.full -f docker-compose.full.yml up --build
 | --- | --- |
 | Web UI | http://localhost:8080 |
 | REST API (through the frontend proxy) | http://localhost:8080/api/v1 |
-| WebSocket (Socket.IO namespace) | http://localhost:8080/realtime |
-| Swagger UI | http://localhost:8080/api/v1/docs |
+| WebSocket (Socket.IO, path `/socket.io/`, namespace `/realtime`) | http://localhost:8080 |
+| Swagger UI (not served with `NODE_ENV=production` unless `SWAGGER_ENABLED=true`) | http://localhost:8080/api/v1/docs |
 | Backend directly (debugging) | http://127.0.0.1:3000/api/v1 |
 
 To check the whole stack in one go (build, wait for every healthcheck, migrations, REST and WebSocket through the web port), run `./scripts/full-stack-smoke.sh` (add `--down` to stop it and delete the data afterwards).
@@ -170,7 +170,7 @@ docker compose -f docker-compose.prod.yml up -d --wait
 | What | URL |
 | --- | --- |
 | REST API | https://localhost/api/v1 (HTTP on port 80 redirects here) |
-| Socket.IO | wss://localhost/realtime |
+| Socket.IO (path `/socket.io/`, namespace `/realtime`) | wss://localhost |
 | Liveness | https://localhost/api/v1/health/alive |
 | Readiness | https://localhost/api/v1/health/ready |
 
