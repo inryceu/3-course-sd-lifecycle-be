@@ -1,6 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
+import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { createEvent, EVENT_PUBLISHER, EventPublisher } from '../../../common/events';
 import { CrossBoardMoveError, InvalidPositionError } from '../domain/errors';
 import { BoardMembershipEntity } from '../infrastructure/persistence/board-membership.entity';
@@ -114,20 +115,31 @@ export class CardsService {
   }
 
   async update(userId: string, cardId: string, input: UpdateCardInput): Promise<CardView> {
-    const card = await this.findCard(cardId);
+    const card = await this.findCardRef(cardId);
     await this.access.requireEditor(userId, card.boardId);
 
-    if (input.title !== undefined) card.title = input.title;
-    if (input.description !== undefined) card.description = input.description;
+    // Writes only the requested fields, so a concurrent move or reminder claim is never reverted.
+    const changes: QueryDeepPartialEntity<CardEntity> = {};
+    let deadline: Date | null | undefined;
+    if (input.title !== undefined) changes.title = input.title;
+    if (input.description !== undefined) changes.description = input.description;
     if (input.deadline !== undefined) {
-      const deadline = input.deadline ? new Date(input.deadline) : null;
-      // A new deadline gets its own reminder.
-      if (deadline?.getTime() !== card.deadline?.getTime()) card.reminderSentAt = null;
-      card.deadline = deadline;
+      deadline = input.deadline ? new Date(input.deadline) : null;
+      changes.deadline = deadline;
+      // A new deadline gets its own reminder (compared with the stored row, not an earlier read).
+      changes.reminderSentAt = () =>
+        'CASE WHEN deadline IS DISTINCT FROM :deadline THEN NULL ELSE reminder_sent_at END';
     }
-    const saved = await this.cards.save(card);
+    if (Object.keys(changes).length > 0) {
+      await this.cards
+        .createQueryBuilder()
+        .update()
+        .set(changes)
+        .where('id = :cardId', { cardId, deadline })
+        .execute();
+    }
 
-    const view = toCardView(saved);
+    const view = toCardView(await this.findCard(cardId));
     await this.events.publish(
       createEvent('card.updated', {
         boardId: card.boardId,
@@ -140,18 +152,21 @@ export class CardsService {
   }
 
   async move(userId: string, cardId: string, input: MoveCardInput): Promise<CardView> {
-    const card = await this.findCard(cardId);
-    const { boardId } = card;
+    const { boardId } = await this.findCardRef(cardId);
     await this.access.requireEditor(userId, boardId);
 
     const { view, fromColumnId } = await this.dataSource.transaction(async (manager) => {
       const board = await this.lockBoard(manager, boardId);
 
-      const current = await manager.findOne(CardEntity, {
+      // `find` (not `findOne`) loads the labels in one query; `findOne` adds a DISTINCT id query.
+      const [current] = await manager.find(CardEntity, {
         where: { id: cardId },
         relations: { labels: true },
       });
-      const target = await manager.findOne(BoardColumnEntity, { where: { id: input.columnId } });
+      // Scoped to the board: a column of another board is indistinguishable from a missing one.
+      const target = await manager.findOne(BoardColumnEntity, {
+        where: { id: input.columnId, boardId },
+      });
       if (!current) throw new NotFoundException('Card not found');
       if (!target) throw new NotFoundException('Target column not found');
 
@@ -173,15 +188,16 @@ export class CardsService {
       }
 
       await this.shiftNeighbours(manager, from, { columnId: target.id, position: input.position });
-      await manager.update(
-        CardEntity,
-        { id: cardId },
-        { columnId: current.columnId, position: current.position },
-      );
-      const moved = await manager.findOneOrFail(CardEntity, {
-        where: { id: cardId },
-        relations: { labels: true },
-      });
+      const { raw } = await manager
+        .createQueryBuilder()
+        .update(CardEntity)
+        .set({ columnId: current.columnId, position: current.position })
+        .where('id = :cardId', { cardId })
+        .returning('"updatedAt"')
+        .execute();
+      // The row is locked by this transaction, so `current` plus the new timestamp is the row.
+      const moved = current;
+      moved.updatedAt = (raw as { updatedAt: Date }[])[0].updatedAt;
 
       // Durable Jira intent: same transaction as the move, no Jira call in the request.
       if (!sameColumn && moved.jiraIssueKey && board.jiraProjectKey) {
@@ -254,15 +270,23 @@ export class CardsService {
    * not change cards.
    */
   async assign(userId: string, cardId: string, assigneeId: string | null): Promise<CardView> {
-    const card = await this.findCard(cardId);
+    const card = await this.findCardRef(cardId);
     await this.access.requireEditor(userId, card.boardId);
     if (assigneeId !== null) {
       await this.assertMember(card.boardId, assigneeId);
     }
-    // The new assignee gets their own reminder.
-    if (card.assigneeId !== assigneeId) card.reminderSentAt = null;
-    card.assigneeId = assigneeId;
-    const view = toCardView(await this.cards.save(card));
+    // Only the assignee is written; a new assignee gets their own reminder.
+    await this.cards
+      .createQueryBuilder()
+      .update()
+      .set({
+        assigneeId,
+        reminderSentAt: () =>
+          'CASE WHEN assignee_id IS DISTINCT FROM :assigneeId THEN NULL ELSE reminder_sent_at END',
+      })
+      .where('id = :cardId', { cardId, assigneeId })
+      .execute();
+    const view = toCardView(await this.findCard(cardId));
     await this.events.publish(
       createEvent('card.updated', {
         boardId: card.boardId,
@@ -470,8 +494,21 @@ export class CardsService {
     return column;
   }
 
+  /** Id and board of a card, enough for the access check before a targeted write. */
+  private async findCardRef(cardId: string): Promise<Pick<CardEntity, 'id' | 'boardId'>> {
+    const card = await this.cards.findOne({
+      where: { id: cardId },
+      select: { id: true, boardId: true },
+    });
+    if (!card) {
+      throw new NotFoundException('Card not found');
+    }
+    return card;
+  }
+
   private async findCard(cardId: string): Promise<CardEntity> {
-    const card = await this.cards.findOne({ where: { id: cardId }, relations: { labels: true } });
+    // `find` joins the labels in one query (`findOne` adds a DISTINCT id query first).
+    const [card] = await this.cards.find({ where: { id: cardId }, relations: { labels: true } });
     if (!card) {
       throw new NotFoundException('Card not found');
     }

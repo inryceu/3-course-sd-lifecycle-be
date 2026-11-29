@@ -75,9 +75,12 @@ export class ColumnsService {
     const column = await this.findColumn(columnId);
     await this.access.requireAdmin(userId, column.boardId);
 
-    if (input.title !== undefined) column.title = input.title;
-    if (input.type !== undefined) column.type = input.type;
-    const saved = await this.columns.save(column);
+    // Writes only the requested fields, so a concurrent reorder is never reverted.
+    const changes: Partial<Pick<BoardColumnEntity, 'title' | 'type'>> = {};
+    if (input.title !== undefined) changes.title = input.title;
+    if (input.type !== undefined) changes.type = input.type;
+    if (Object.keys(changes).length > 0) await this.columns.update({ id: columnId }, changes);
+    const saved = await this.findColumn(columnId);
 
     await this.publishBoardUpdated(column.boardId, userId);
     return toColumnView(saved);
