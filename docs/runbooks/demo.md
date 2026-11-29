@@ -7,7 +7,7 @@ pnpm demo          # = ./scripts/demo-up.sh; build, start, wait for health, seed
 pnpm demo:down     # remove the demo containers, network, data and backups
 ```
 
-Needs Docker (Compose 2.24 or newer), Node 22 and the frontend repository next to this one (`../3-course-sd-lifecycle-fe`, or set `FRONTEND_CONTEXT`). Nothing else: the demo uses the committed throwaway values of `.env.full.example`.
+Needs Docker (Compose 2.24.4 or newer), Node 22 and the frontend repository next to this one (`../3-course-sd-lifecycle-fe`, or set `FRONTEND_CONTEXT`). On Windows run it from Git Bash or WSL (`pnpm demo` calls `bash`). The script stops at once, with a message, when the frontend checkout is missing or Compose is older than 2.24.4. The web port is published on all interfaces and the secrets are the committed placeholders, so use the demo on a trusted network only. Nothing else: the demo uses the committed throwaway values of `.env.full.example`.
 
 ## What you get
 
@@ -35,7 +35,7 @@ Board **"BoardSync demo - Release 1.0"** (`jiraProjectKey` `DEMO`): columns To D
 
 Everything is created through the REST API, so it passes the normal validation and permission checks. Only the Jira issue keys (and the "synced" flag of their comments) are written with one SQL transaction, because no endpoint sets them: in production they come from a Jira import.
 
-The seed is idempotent: on a second run it logs the users in, sees the board and stops. To start over: `pnpm demo:down && pnpm demo`.
+The seed is idempotent: on a second run it logs the users in, sees the board and stops. The check is "a board with this title exists", so after a run that died midway the seed reports "nothing to do" on a half-filled board. To start over (also after a failed first run): `pnpm demo:down && pnpm demo`.
 
 ## Demo script (about 10 minutes)
 

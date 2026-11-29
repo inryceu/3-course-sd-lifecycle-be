@@ -19,6 +19,11 @@ Lets anyone start an isolated, seeded BoardSync demo with one command, next to o
 - **WHEN** the developer runs `pnpm demo:down`
 - **THEN** the demo containers, network, database volume and backup volume are removed
 
+#### Scenario: Missing prerequisite
+
+- **WHEN** the frontend checkout is missing or Docker Compose is older than 2.24.4
+- **THEN** `pnpm demo` exits with a one-line message before building anything
+
 ### Requirement: Realistic, idempotent seed
 
 The seed SHALL create, through the public REST API, four users with the documented password, one board with members in the ADMIN, MEMBER and VIEWER roles, four columns, labels, cards with assignees and deadlines, and comments; cards SHALL carry `DEMO-*` Jira issue keys. Running the seed again SHALL not create duplicates.

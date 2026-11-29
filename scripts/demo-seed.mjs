@@ -85,7 +85,7 @@ const existing = (await api('GET', '/boards', undefined, owner)).find(
   (b) => b.title === BOARD_TITLE,
 );
 if (existing) {
-  console.log(`demo-seed: board "${BOARD_TITLE}" already exists (${existing.id}); nothing to do`);
+  console.log(`demo-seed: board "${BOARD_TITLE}" already exists (${existing.id}); nothing to do (if an earlier run died midway: pnpm demo:down && pnpm demo)`);
   process.exit(0);
 }
 

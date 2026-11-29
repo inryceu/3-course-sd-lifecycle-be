@@ -21,6 +21,12 @@ if [[ "${1:-}" == "--down" ]]; then
   exit 0
 fi
 
+# Fail fast (before the minute-long backend build) when the frontend checkout or Compose is missing.
+fe="${FRONTEND_CONTEXT:-../3-course-sd-lifecycle-fe}"
+[[ -f "$fe/Dockerfile" ]] || { echo "demo: frontend checkout not found at $fe (clone 3-course-sd-lifecycle-fe next to this repo or set FRONTEND_CONTEXT)" >&2; exit 1; }
+compose_v="$(docker compose version --short 2>/dev/null || true)"; compose_v="${compose_v#v}"
+[[ "$(printf '%s\n%s\n' 2.24.4 "${compose_v:-0}" | sort -V | head -n1)" == "2.24.4" ]] || { echo "demo: Docker Compose >= 2.24.4 is required (found \"${compose_v:-none}\")" >&2; exit 1; }
+
 start=$(date +%s)
 echo "== building and starting boardsync-demo (waits for every healthcheck)"
 $DEMO_COMPOSE up --build -d --wait
