@@ -1,6 +1,5 @@
 import { INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { createHmac } from 'crypto';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '@/app.module';
@@ -9,59 +8,26 @@ import {
   loadOutboxConfig,
   OUTBOX_CLOCK,
   OUTBOX_CONFIG,
-  OutboxClock,
   OutboxConfig,
 } from '@common/outbox/outbox.config';
 import { SyncOutboxEntity } from '@common/outbox/infrastructure/persistence/sync-outbox.entity';
 import { OutboxWorker } from '@common/outbox/outbox.worker';
-import { JiraStub, JiraStatus, JiraTransition } from './support/jira-stub';
+import { JiraStatus, JiraStub } from './support/jira-stub';
+import {
+  ALL_STATUSES,
+  buildStatusPayload,
+  deliverWebhook,
+  DONE,
+  makeTransition,
+  MutableClock,
+  STUB_SITE,
+  TODO,
+} from './support/fixtures';
 import { SeededBoard, SeedContext, seedBoard, seedCard } from './support/seed';
 import { bearer, CardBody, PREFIX, registerUser, TestUser } from '../../helpers';
 
 const CLOUD_ID = 'cloud-conflict-test';
-const SITE = 'https://stub.atlassian.net';
 const PROJECT_KEY = 'CNF';
-
-function makeStatus(id: string, name: string, key: string): JiraStatus {
-  return {
-    id,
-    name,
-    statusCategory: { id: key === 'done' ? 3 : key === 'indeterminate' ? 2 : 1, key, name: key },
-  };
-}
-
-const TODO = makeStatus('1', 'To Do', 'new');
-const DOING = makeStatus('3', 'In Progress', 'indeterminate');
-const DONE = makeStatus('9', 'Done', 'done');
-const ALL_STATUSES = [TODO, DOING, DONE];
-
-function makeTransition(to: JiraStatus): JiraTransition {
-  return {
-    id: `${to.id}1`,
-    name: `To ${to.name}`,
-    to,
-    hasScreen: false,
-    isGlobal: true,
-    isInitial: false,
-    isConditional: false,
-    isAvailable: true,
-  };
-}
-
-interface WebhookPayload {
-  webhookEvent: string;
-  timestamp: number;
-  issue: {
-    id: string;
-    self: string;
-    key: string;
-    fields: { status: JiraStatus };
-  };
-  changelog: {
-    id: string;
-    items: Array<Record<string, string>>;
-  };
-}
 
 interface ConflictPageBody {
   items: Array<{
@@ -77,26 +43,9 @@ interface NotificationPageBody {
   items: Array<{ id: string; type: string; payload: Record<string, unknown> }>;
 }
 
-class MutableClock implements OutboxClock {
-  private current: Date;
-
-  constructor(start: Date = new Date()) {
-    this.current = new Date(start);
-  }
-
-  now(): Date {
-    return new Date(this.current);
-  }
-
-  advance(ms: number): void {
-    this.current = new Date(this.current.getTime() + ms);
-  }
-}
-
 describe('jira-sync conflict resolution (component, real gateway + stub)', () => {
   const stub = new JiraStub({ baseUrl: '', cloudId: CLOUD_ID });
   const clock = new MutableClock();
-  const webhookSecret = process.env.WEBHOOK_SECRET ?? '';
   let app: INestApplication;
   let server: ReturnType<INestApplication['getHttpServer']>;
   let dataSource: DataSource;
@@ -145,47 +94,18 @@ describe('jira-sync conflict resolution (component, real gateway + stub)', () =>
     return { card: result.card, issueKey, issueId };
   };
 
-  const buildPayload = (
-    issueKey: string,
-    issueId: string,
-    status: JiraStatus,
-    timestamp: number,
-    changelogId: string,
-  ): WebhookPayload => ({
-    webhookEvent: 'jira:issue_updated',
-    timestamp,
-    issue: {
-      id: issueId,
-      self: `${SITE}/rest/api/2/issue/${issueId}`,
-      key: issueKey,
-      fields: { status },
-    },
-    changelog: {
-      id: changelogId,
-      items: [
-        {
-          field: 'status',
-          fieldtype: 'jira',
-          from: TODO.id,
-          fromString: TODO.name,
-          to: status.id,
-          toString: status.name,
-        },
-      ],
-    },
-  });
-
-  const sign = (raw: string): string =>
-    `sha256=${createHmac('sha256', webhookSecret).update(raw).digest('hex')}`;
-
-  const deliver = (payload: WebhookPayload) => {
-    const raw = JSON.stringify(payload);
-    return request(server)
-      .post(`${PREFIX}/jira/webhook`)
-      .set('Content-Type', 'application/json')
-      .set('X-Hub-Signature', sign(raw))
-      .send(raw);
-  };
+  const deliver = (issueKey: string, issueId: string, status: JiraStatus, at: number, id: string) =>
+    deliverWebhook(
+      server,
+      buildStatusPayload({
+        site: STUB_SITE,
+        issueKey,
+        issueId,
+        status,
+        timestamp: at,
+        changelogId: id,
+      }),
+    );
 
   const moveCard = (cardId: string, columnId: string) =>
     request(server)
@@ -211,8 +131,6 @@ describe('jira-sync conflict resolution (component, real gateway + stub)', () =>
     stub.findCalls((c) => c.method === 'POST' && c.path.endsWith('/transitions'));
 
   beforeAll(async () => {
-    expect(webhookSecret.length).toBeGreaterThanOrEqual(32);
-
     await stub.start();
     process.env.JIRA_AUTH_BASE_URL = stub.url;
     process.env.JIRA_API_BASE_URL = stub.url;
@@ -265,9 +183,7 @@ describe('jira-sync conflict resolution (component, real gateway + stub)', () =>
       const issue = stub.issues.get(issueKey);
       expect(issue).toBeTruthy();
       stub.seedIssue({ ...issue, status: DONE });
-      await deliver(
-        buildPayload(issueKey, issueId, DONE, moveAt + 2_000, 'chg-local-first'),
-      ).expect(200);
+      await deliver(issueKey, issueId, DONE, moveAt + 2_000, 'chg-local-first').expect(200);
 
       // The inbound sync moves the card to Done; the pending outbound move must not be sent.
       expect((await getCard(card.id)).columnId).toBe(b.columns[2].id);
@@ -320,7 +236,7 @@ describe('jira-sync conflict resolution (component, real gateway + stub)', () =>
     const issue = stub.issues.get(issueKey);
     expect(issue).toBeTruthy();
     stub.seedIssue({ ...issue, status: DONE });
-    await deliver(buildPayload(issueKey, issueId, DONE, jiraAt, 'chg-jira-first')).expect(200);
+    await deliver(issueKey, issueId, DONE, jiraAt, 'chg-jira-first').expect(200);
     expect((await getCard(card.id)).columnId).toBe(b.columns[2].id);
 
     await moveCard(card.id, b.columns[1].id);

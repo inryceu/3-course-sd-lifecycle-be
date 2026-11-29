@@ -6,37 +6,12 @@ import { AppModule } from '@/app.module';
 import { configureApp } from '@/app.setup';
 import { OUTBOX_CONFIG, OutboxConfig } from '@common/outbox/outbox.config';
 import { OutboxWorker } from '@common/outbox/outbox.worker';
-import { JiraStub, JiraStatus, JiraTransition } from './support/jira-stub';
+import { JiraStub } from './support/jira-stub';
+import { ALL_STATUSES, DOING, DONE, makeTransition, TODO } from './support/fixtures';
 import { SeedContext, seedBoard } from './support/seed';
 import { bearer, BoardBody, PREFIX, registerUser, TestUser } from '../../helpers';
 
 const CLOUD_ID = 'cloud-pagination-test';
-
-function makeStatus(id: string, name: string, key: string): JiraStatus {
-  return {
-    id,
-    name,
-    statusCategory: { id: key === 'done' ? 3 : key === 'indeterminate' ? 2 : 1, key, name: key },
-  };
-}
-
-const TODO = makeStatus('1', 'To Do', 'new');
-const DOING = makeStatus('3', 'In Progress', 'indeterminate');
-const DONE = makeStatus('9', 'Done', 'done');
-const ALL_STATUSES = [TODO, DOING, DONE];
-
-function makeTransition(to: JiraStatus): JiraTransition {
-  return {
-    id: `${to.id}1`,
-    name: `To ${to.name}`,
-    to,
-    hasScreen: false,
-    isGlobal: true,
-    isInitial: false,
-    isConditional: false,
-    isAvailable: true,
-  };
-}
 
 describe('jira-sync pagination (component, real gateway + stub)', () => {
   const stub = new JiraStub({ baseUrl: '', cloudId: CLOUD_ID });

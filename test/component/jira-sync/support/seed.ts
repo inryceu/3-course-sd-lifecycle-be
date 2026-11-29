@@ -56,9 +56,6 @@ export async function seedBoard(
     .get(`${PREFIX}/jira/oauth/start`)
     .query({ boardId: board.id })
     .set(bearer(admin));
-  if (startResp.status !== 200) {
-    console.log('OAuth start failed', startResp.status, startResp.body);
-  }
   if (startResp.status !== 200) throw new Error(`OAuth start failed: ${startResp.status}`);
 
   const authUrl = startResp.body.authorizeUrl as string;

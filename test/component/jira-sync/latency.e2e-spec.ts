@@ -10,39 +10,14 @@ import {
   SyncLogEntity,
   SyncStatus,
 } from '@/modules/jira-sync/infrastructure/persistence/sync-log.entity';
-import { JiraStub, JiraStatus, JiraTransition } from './support/jira-stub';
+import { JiraStub } from './support/jira-stub';
+import { ALL_STATUSES, DOING, makeTransition, TODO } from './support/fixtures';
 import { SeedContext, seedBoard, seedCard, waitFor, waitForCall } from './support/seed';
 import { bearer, BoardBody, PREFIX, registerUser, TestUser } from '../../helpers';
 
 const CLOUD_ID = 'cloud-latency-test';
 const RUNS = 5;
 const BUDGET_MS = 5_000;
-
-function makeStatus(id: string, name: string, key: string): JiraStatus {
-  return {
-    id,
-    name,
-    statusCategory: { id: key === 'done' ? 3 : key === 'indeterminate' ? 2 : 1, key, name: key },
-  };
-}
-
-const TODO = makeStatus('1', 'To Do', 'new');
-const DOING = makeStatus('3', 'In Progress', 'indeterminate');
-const DONE = makeStatus('9', 'Done', 'done');
-const ALL_STATUSES = [TODO, DOING, DONE];
-
-function makeTransition(to: JiraStatus): JiraTransition {
-  return {
-    id: `${to.id}1`,
-    name: `To ${to.name}`,
-    to,
-    hasScreen: false,
-    isGlobal: true,
-    isInitial: false,
-    isConditional: false,
-    isAvailable: true,
-  };
-}
 
 describe('jira-sync latency (component, real gateway + stub, real timers)', () => {
   const stub = new JiraStub({ baseUrl: '', cloudId: CLOUD_ID });
@@ -102,7 +77,8 @@ describe('jira-sync latency (component, real gateway + stub, real timers)', () =
       .expect(201);
 
   beforeAll(async () => {
-    process.env.OUTBOX_POLL_INTERVAL_SECONDS = '1';
+    // Poll interval far above the budget: only the immediate kick after a move can meet it.
+    process.env.OUTBOX_POLL_INTERVAL_SECONDS = '30';
     await stub.start();
     process.env.JIRA_AUTH_BASE_URL = stub.url;
     process.env.JIRA_API_BASE_URL = stub.url;
@@ -117,7 +93,7 @@ describe('jira-sync latency (component, real gateway + stub, real timers)', () =
     worker = app.get(OutboxWorker);
 
     const outbox = app.get<OutboxConfig>(OUTBOX_CONFIG);
-    expect(outbox.pollIntervalSeconds).toBe(1);
+    expect(outbox.pollIntervalSeconds * 1000).toBeGreaterThan(BUDGET_MS);
 
     admin = await registerUser(app, 'latency-admin');
     const seeded = await seedBoard(ctx, 'Latency board', 'LAT', ALL_STATUSES);

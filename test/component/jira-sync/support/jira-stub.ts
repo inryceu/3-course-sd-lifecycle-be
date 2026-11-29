@@ -103,6 +103,17 @@ export interface StubState {
 
 export type StubMode = 'normal' | 'down' | 'status' | 'delay';
 
+export interface StubFaultOptions {
+  /** Fault only the first N matching requests, then behave normally again (default: all). */
+  readonly times?: number;
+  /** Restrict the fault to matching requests (default: every request, token endpoint included). */
+  readonly when?: (request: { method: string; path: string }) => boolean;
+  /** `status` mode only: extra response headers (for example `Retry-After`). */
+  readonly headers?: Record<string, string>;
+  /** `status` mode only: JSON body of the faulted response. */
+  readonly body?: unknown;
+}
+
 interface JiraStubOptions {
   readonly baseUrl: string;
   readonly cloudId: string;
@@ -114,6 +125,8 @@ export class JiraStub {
   private mode: StubMode = 'normal';
   private delayMs = 0;
   private statusCode = 200;
+  private fault: StubFaultOptions = {};
+  private faultsLeft = Infinity;
   private readonly calls: RecordedCall[] = [];
   private readonly cloudId: string;
   private readonly basePath: string;
@@ -161,18 +174,46 @@ export class JiraStub {
     this.mode = 'normal';
     this.delayMs = 0;
     this.statusCode = 200;
+    this.fault = {};
+    this.faultsLeft = Infinity;
   }
 
   setMode(mode: StubMode): void {
     this.mode = mode;
   }
 
-  setDelay(ms: number): void {
+  /**
+   * `delay` mode: matching requests are answered after `ms`; the request is processed normally
+   * once the delay is over, so a client that gave up may still have its call applied.
+   */
+  setDelay(ms: number, options: StubFaultOptions = {}): void {
+    this.mode = 'delay';
     this.delayMs = ms;
+    this.armFault(options);
   }
 
-  setStatus(code: number): void {
+  /** `status` mode: matching requests get `code` and are not processed at all. */
+  setStatus(code: number, options: StubFaultOptions = {}): void {
+    this.mode = 'status';
     this.statusCode = code;
+    this.armFault(options);
+  }
+
+  private armFault(options: StubFaultOptions): void {
+    this.fault = options;
+    this.faultsLeft = options.times ?? Infinity;
+  }
+
+  /** True (and one fault used up) when the current mode's fault applies to this request. */
+  private takeFault(method: string, path: string): boolean {
+    if (this.faultsLeft <= 0 || (this.fault.when && !this.fault.when({ method, path }))) {
+      return false;
+    }
+    this.faultsLeft -= 1;
+    if (this.faultsLeft <= 0) {
+      this.mode = 'normal';
+    }
+    return true;
   }
 
   seedIssue(issue: StubIssue): void {
@@ -251,12 +292,20 @@ export class JiraStub {
       return;
     }
 
-    if (this.delayMs > 0) {
+    if (this.mode === 'delay' && this.takeFault(call.method, path)) {
       await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+    } else if (this.mode === 'status' && this.takeFault(call.method, path)) {
+      call.responseBody = this.fault.body ?? { error: `stub status ${this.statusCode}` };
+      res.writeHead(this.statusCode, {
+        'Content-Type': 'application/json',
+        ...this.fault.headers,
+      });
+      res.end(JSON.stringify(call.responseBody));
+      return;
     }
 
     let responseBody: unknown = {};
-    let status = this.statusCode;
+    let status = 200;
 
     try {
       if (path === '/oauth/token' && req.method === 'POST') {
@@ -279,10 +328,6 @@ export class JiraStub {
     } catch (error) {
       status = 500;
       responseBody = { error: error instanceof Error ? error.message : 'Internal error' };
-    }
-
-    if (this.mode === 'status') {
-      status = this.statusCode;
     }
 
     // Record the response body in the call
