@@ -5,6 +5,7 @@ import { BoardRole } from '../domain/board-role';
 import { BoardMembershipEntity } from '../infrastructure/persistence/board-membership.entity';
 import { BoardAccessService } from './board-access.service';
 import { MembersService } from './members.service';
+import { NotificationsService } from './notifications.service';
 
 const authUser = { id: 'user-2', email: 'test@example.com', displayName: 'Test User' };
 
@@ -43,16 +44,24 @@ function setup() {
     ),
     save: jest.fn((entity: BoardMembershipEntity) => memberships.save(entity)),
     remove: jest.fn((entity: BoardMembershipEntity) => memberships.remove(entity)),
+    update: jest.fn().mockResolvedValue({ affected: 0 }),
   };
 
   const dataSource = {
     transaction: jest.fn((cb: (m: typeof manager) => Promise<unknown>) => cb(manager)),
+    getRepository: jest.fn().mockReturnValue({
+      findOneBy: jest.fn().mockResolvedValue({ id: 'board-id', title: 'Board' }),
+    }),
   } as unknown as DataSource;
 
   const events = { publish: jest.fn().mockResolvedValue(undefined) };
 
-  const service = new MembersService(dataSource, memberships, access, auth, events);
-  return { service, memberships, access, auth, dataSource, events };
+  const notifications = {
+    notifyUser: jest.fn().mockResolvedValue(1),
+  } as unknown as NotificationsService;
+
+  const service = new MembersService(dataSource, memberships, access, auth, events, notifications);
+  return { service, memberships, access, auth, dataSource, events, notifications, manager };
 }
 
 describe('MembersService', () => {

@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { BoardAccess } from '../../../common/ports';
 import { BoardRole, roleCanEdit, roleCanManage } from '../domain/board-role';
 import { BoardMembershipEntity } from '../infrastructure/persistence/board-membership.entity';
@@ -14,8 +14,14 @@ export class BoardAccessService implements BoardAccess {
     private readonly memberships: Repository<BoardMembershipEntity>,
   ) {}
 
-  async getRole(userId: string, boardId: string): Promise<BoardRole | null> {
-    const membership = await this.memberships.findOne({ where: { boardId, userId } });
+  /** `manager` reads inside the caller's transaction (e.g. after it locked the board). */
+  async getRole(
+    userId: string,
+    boardId: string,
+    manager?: EntityManager,
+  ): Promise<BoardRole | null> {
+    const repository = manager?.getRepository(BoardMembershipEntity) ?? this.memberships;
+    const membership = await repository.findOne({ where: { boardId, userId } });
     return membership?.role ?? null;
   }
 
@@ -23,8 +29,12 @@ export class BoardAccessService implements BoardAccess {
     return (await this.getRole(userId, boardId)) !== null;
   }
 
-  async requireMember(userId: string, boardId: string): Promise<BoardRole> {
-    const role = await this.getRole(userId, boardId);
+  async requireMember(
+    userId: string,
+    boardId: string,
+    manager?: EntityManager,
+  ): Promise<BoardRole> {
+    const role = await this.getRole(userId, boardId, manager);
     if (!role) throw new NotFoundException(NOT_FOUND);
     return role;
   }
@@ -35,8 +45,12 @@ export class BoardAccessService implements BoardAccess {
     return role;
   }
 
-  async requireAdmin(userId: string, boardId: string): Promise<BoardRole> {
-    const role = await this.requireMember(userId, boardId);
+  async requireAdmin(
+    userId: string,
+    boardId: string,
+    manager?: EntityManager,
+  ): Promise<BoardRole> {
+    const role = await this.requireMember(userId, boardId, manager);
     if (!roleCanManage(role)) throw new ForbiddenException('Only a board admin can do this');
     return role;
   }
