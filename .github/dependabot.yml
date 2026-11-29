@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: "npm"
     directory: "/"
+    # PRs follow the team flow (ticket -> dev -> main); main gets them through the dev->main merge.
+    target-branch: "dev"
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 10
@@ -33,6 +35,8 @@ updates:
 
   - package-ecosystem: "docker"
     directory: "/"
+    # PRs follow the team flow (ticket -> dev -> main); main gets them through the dev->main merge.
+    target-branch: "dev"
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 5
