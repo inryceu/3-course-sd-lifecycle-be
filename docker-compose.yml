@@ -67,7 +67,7 @@ services:
   # pgAdmin (Optional - Database Management UI)
   # ---------------------------------------------------------------------------
   pgadmin:
-    image: dpage/pgadmin4:8
+    image: dpage/pgadmin4:8-alpine
     container_name: boardsync-pgadmin-dev
     environment:
       PGADMIN_DEFAULT_EMAIL: admin@boardsync.local

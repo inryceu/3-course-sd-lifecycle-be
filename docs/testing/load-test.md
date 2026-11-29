@@ -1,147 +1,108 @@
-# BoardSync Load Test Report
+# BoardSync load test (T-53, NFR-PERF-2, NFR-SCA-1)
 
-## Overview
+k6 scripts under `test/load/` measure REST latency and a WebSocket soak against a running stack.
+They are run by hand, never in CI (500 virtual users would take a CI runner down and prove nothing about production).
 
-Load-testing evidence for BoardSync's non-functional requirements: p95 API latency, WebSocket concurrency, bottlenecks, and the honest measured ceiling. Tests use k6 scripts under `test/load/` against the local stack.
+## Status of the results
 
-Tests were run against a locally-hosted NestJS backend (port 3000) with PostgreSQL running in Docker (port 5433 mapped to 5432 internally). Rate limits were raised to 60000/minute for the test stack to avoid throttling during load tests.
+| Run | Done | Where |
+|---|---|---|
+| Smoke (10 VUs / 20 sockets, below) | yes | one developer laptop, full compose stack |
+| Full run (500 VUs, 500 sockets held for minutes) | not yet | needs a machine that can host the stack and k6; record it in the table at the end |
 
-## Test machine specification
+The smoke numbers show that the scripts work end to end; they are not capacity evidence. A laptop that runs the whole stack (database, backend, nginx and the load generator) does not represent production capacity.
 
-| Field | Value |
+## Scripts
+
+| Script | What it does |
 |---|---|
-| OS | Windows 11 |
-| CPU | AMD Ryzen 5 5500H with Radeon Graphics, 4 cores, 3301 MHz |
-| RAM | 16 GB |
-| Client count | 1 (all 200 VUs from single host/IP) |
-| Network | localhost |
-| Docker available | Yes (postgres only) |
-| k6 available | Yes (v2.4.0) |
+| `login.js` | `POST /auth/login` with a seeded account |
+| `load-board.js` | `GET /boards`, `GET /boards/:id` |
+| `move-card.js` | `PATCH /cards/:id/move` to a random column of the VU's board |
+| `mixed.js` | per iteration: 10 % login, 60 % load board, 30 % move card |
+| `websockets.js` | Socket.IO soak: connect, join a board room, answer pings, count room events while one VU moves cards |
+| `lib.js` | shared seeding, journeys, options and thresholds |
 
-## Stack used
+Behaviour common to all scripts:
 
-- **Backend:** NestJS + TypeORM + PostgreSQL, running locally on host (Node v24.15.0)
-- **API base URL:** `http://localhost:3000/api/v1` (REST), WebSocket namespace `/realtime` on same port
-- **Database:** PostgreSQL 16 (Docker container `boardsync-postgres-dev`, port 5433)
-- **k6 scripts:** `test/load/login.js`, `load-board.js`, `move-card.js`, `mixed.js`, `websockets.js`
+- **Seeding.** `setup()` registers `USERS` accounts (default 20), each with its own board, three extra columns and `CARDS` cards (default 10), and VUs are spread over them. Tokens stay in memory. Accounts are named `k6-<timestamp>-<n>@example.com`; nothing is hard-coded, nothing is written to disk.
+- **Ramp.** `ramping-vus`: `RAMP` up to `VUS`, `HOLD` at `VUS`, 15 s down. Defaults: `VUS=500 RAMP=1m HOLD=3m`. Every iteration ends with 1-3 s think time.
+- **Thresholds (a breach exits non-zero):**
+  - `http_req_duration{kind:typical}` p95 < 300 ms (list, detail and move; NFR-PERF-2)
+  - `http_req_duration{kind:login}` p95 < 1000 ms (bcrypt, judged separately, so it cannot hide or fake the typical figure)
+  - `http_req_failed{kind:typical}` < 1 %, `checks` > 99 %
+  - `rate_limited` count == 0: any 429 means the rate limiter was measured, not the app
+  - WebSocket: `ws_connected` and `ws_joined` > 99 %, `ws_unexpected_close` == 0, `ws_pings_answered` > 0, `ws_board_events` > 0. The count-based ones also fail an empty run (a Rate threshold passes with zero samples).
+- **Configuration** (environment only): `BASE_URL` (default `http://localhost:3000`; give the web origin, e.g. `http://localhost:8080`, to go through nginx), `VUS`, `RAMP`, `HOLD`, `USERS`, `CARDS`.
 
-## Rate-limit configuration
+## Rate limits and the single-client problem
 
-### Default (normal development)
-
-| Variable | Value |
-|---|---|
-| `RATE_LIMIT_PER_MINUTE` | 100 |
-| `RATE_LIMIT_LOGIN` | 10 |
-| `RATE_LIMIT_REGISTER` | 5 |
-
-Set in `.env.dev` (env-only change, no source code modified). Read by `src/config/rate-limits.ts`.
-
-### For load testing (temporary override)
-
-Rate limits must be raised to avoid throttling when running k6 with 200 VUs from a single client IP:
+Production limits are 100 requests/min per client, 10 logins and 5 registrations per 5 minutes (`src/config/rate-limits.ts`). Every k6 VU comes from one address, and behind nginx with `TRUST_PROXY` it is still one forwarded client, so the defaults would answer 429 within seconds and the test would measure the limiter. For the test stack raise them above the run's request rate, for example for 500 VUs:
 
 ```bash
-RATE_LIMIT_PER_MINUTE=60000 RATE_LIMIT_LOGIN=60000 RATE_LIMIT_REGISTER=60000 pnpm start:prod
+RATE_LIMIT_PER_MINUTE=100000 RATE_LIMIT_LOGIN=10000 RATE_LIMIT_REGISTER=1000 pnpm start:prod
 ```
 
-The values used for the load-test runs in this report were 60000/minute for all three limits.
-
-## k6 commands
-
-```bash
-# Login script (1 VU smoke test)
-k6 run --vus 1 --iterations 1 test/load/login.js
-
-# Load board script (200 VUs, 2 minutes)
-k6 run --vus 200 --duration 2m test/load/load-board.js
-
-# Move card script (200 VUs, 2 minutes)
-k6 run --vus 200 --duration 2m test/load/move-card.js
-
-# Mixed scenario (weighted: login 10%, load board 60%, move card 30%)
-k6 run test/load/mixed.js
-
-# WebSocket concurrency (200 concurrent connections, 3 minutes)
-k6 run test/load/websockets.js
-```
-
-## Results (200 VU baseline)
-
-### REST API p95 latency
-
-| Endpoint | p95 (ms) | Threshold (ms) | Pass? | Notes |
-|---|---|---|---|---|
-| POST /auth/login | ~2000-3000 | 300 | FAIL | bcrypt hashing under concurrent load |
-| GET /boards | 5.95 | 300 | PASS | From load-board test |
-| GET /boards/:id | 10.99 | 300 | PASS | From load-board test |
-| PATCH /cards/:id/move | 113.46 | 300 | PASS | From move-card test |
-
-### Overall http_req_duration p95
-
-| Test | p95 | Threshold | Pass? |
-|---|---|---|---|
-| load-board | 2.07s | 300ms | FAIL | Dominated by bcrypt login |
-| move-card | 2.23s | 300ms | FAIL | Dominated by bcrypt login |
-| mixed | 3.08s | 300ms | FAIL | Dominated by bcrypt login |
-
-**Key finding:** The actual API endpoints (board load: ~6ms p95, card move: ~113ms p95) are well under 300ms. The overall http_req_duration p95 exceeds 300ms only because bcrypt password hashing (10 rounds) under concurrent login load makes each login take ~2-3 seconds. Login is not a "typical API request" — it's an authentication step done once per session.
-
-### REST API success rates
-
-| Test | boards_list_success | board_detail_success | move_card_success | http_req_failed | Notes |
-|---|---|---|---|---|---|
-| load-board (200 VU) | 99.09% | 98.94% | N/A | 0.35% | Boards list + board detail |
-| move-card (200 VU) | N/A | N/A | 99.21% | 0.19% | Card move only |
-| mixed (200 VU) | 99.09% | 98.94% | 99.21% | 0.00% | Mixed scenario: all three combined |
-
-**Mixed scenario details:** The mixed scenario runs three weighted sub-scenarios concurrently:
-- **login (20 VUs):** 200 shared iterations, 100% success
-- **loadBoard (120 VUs):** 200 iterations per VU, boards list and board detail both ~99% success
-- **moveCard (60 VUs):** 200 iterations per VU, card move ~99% success
-
-The combined `mixed_scenario_success` was 100% with `http_req_failed` at 0.00%.
-
-### WebSocket concurrency (200 VUs)
-
-| Metric | Value | Target | Pass? |
-|---|---|---|---|
-| Concurrent connections attempted | 200 | 200 | N/A |
-| WebSocket connections succeeded | 0 | 200 | FAIL |
-| Connections held for duration | N/A | several minutes | N/A |
-| board:join success rate | 0% | >90% | FAIL |
-| Server-initiated disconnects | N/A | 0 | N/A |
-
-**Key finding:** Raw k6/ws cannot complete the Socket.IO v4 handshake protocol. Socket.IO v4 requires an initial HTTP polling request to obtain a session ID before upgrading to WebSocket. The k6/ws module creates raw WebSocket connections without this handshake, so all 200 connection attempts failed. All 396 HTTP login requests succeeded (0 failures), confirming the server and auth layer are healthy. This is a test-tool limitation — the WS ceiling cannot be measured with raw k6/ws and requires a proper Socket.IO client (e.g., `socket.io-client`). The server's WS handling has not been validated as a bottleneck.
-
-## Measured ceiling (per Risk R7 / T-53)
-
-| Metric | Measured value |
-|---|---|
-| Max concurrent VUs (REST) | 200 (tested, no saturation observed) |
-| Max concurrent WS connections | Not determinable (Socket.IO handshake limitation) |
-| First bottleneck observed | bcrypt password hashing under concurrent login |
-
-## Bottleneck findings
-
-| # | Area | Finding | Severity | Action |
-|---|---|---|---|---|
-| 1 | Authentication | bcrypt password hashing (10 rounds) under concurrent login load makes each login take ~2-3 seconds with 200 VUs. This dominates the overall http_req_duration p95. | High | Turn into KAN ticket — consider reducing BCRYPT_ROUNDS or caching tokens for load tests |
-| 2 | Card move | Pessimistic write lock on board row (`cards.service.ts`, `lockBoard()`) serializes all moves on the same board. Not yet observed under load because all VUs targeted one board. | High | Turn into KAN ticket — consider finer-grained locking or optimistic concurrency |
-| 3 | Board load | Eager relation loading `columns → cards → labels` via TypeORM (`boards.service.ts`, `get()`) issues multiple round trips per board load. Measured p95: ~6ms for board list, ~11ms for board detail (small test board). | Medium | Turn into KAN ticket — consider indexed queries or pagination for larger boards |
-| 4 | Rate limits | Per-client-IP limits (default 100 req/min) throttle burst traffic from a single host. Raised to 60000/min for test stack. | Medium | Documented in `.env.dev`; distributed clients need separate IPs or higher limits |
-| 5 | WebSocket | Socket.IO in-process on the Node event loop; JWT verification on every handshake. Raw k6/ws cannot complete Socket.IO handshake, so WS concurrency ceiling not measured. | High | Turn into KAN ticket — measure WS ceiling with proper Socket.IO client |
-
-Each finding is turned into a KAN ticket (per spec requirement "Bottlenecks fixed or turned into tickets"). No source code was modified during this change; all fixes are deferred to separate tickets.
+`RATE_LIMIT_REGISTER` must be at least `USERS` (seeding registers that many accounts), `RATE_LIMIT_LOGIN` at least the number of logins in the run. Do not commit raised values to `.env.dev`; production defaults stay as they are. The scripts fail the run on any 429.
 
 ## How to run
 
-1. Ensure PostgreSQL is running (Docker: `docker compose up -d postgres`)
-2. For load tests, start the backend with raised rate limits:
-   ```
-   RATE_LIMIT_PER_MINUTE=60000 RATE_LIMIT_LOGIN=60000 RATE_LIMIT_REGISTER=60000 pnpm start:prod
-   ```
-   (Defaults are 100/min global, 10 login/5 min, 5 register/5 min — see `.env.dev`)
-3. Register a test user and create a board with cards (or seed via API)
-4. Run k6 scripts: `k6 run test/load/mixed.js`
-5. Record results in this document
+Start the stack (for example `docker compose --env-file .env.full -f docker-compose.full.yml up --build` with the limits above in `.env.full`, see the compose file header) or `pnpm start:prod` against a database. k6 can be installed locally (`k6 run ...`) or run from Docker, which needs no install:
+
+```bash
+# Smoke: ~45 s, 10 VUs
+docker run --rm -v "$PWD/test/load:/scripts:ro" -e BASE_URL=http://host.docker.internal:8080 \
+  -e VUS=10 -e RAMP=5s -e HOLD=20s -e USERS=5 grafana/k6 run /scripts/mixed.js
+
+# Smoke soak: 20 sockets held for 60 s
+docker run --rm -v "$PWD/test/load:/scripts:ro" -e BASE_URL=http://host.docker.internal:8080 \
+  -e VUS=20 -e RAMP=10s -e HOLD=60s -e USERS=5 grafana/k6 run /scripts/websockets.js
+
+# Full: 500 VUs (1 min ramp, 3 min hold) and a 500-socket soak held for 5 min
+k6 run -e BASE_URL=http://localhost:8080 test/load/mixed.js
+k6 run -e BASE_URL=http://localhost:8080 -e HOLD=5m test/load/websockets.js
+```
+
+Single journeys: `login.js`, `load-board.js`, `move-card.js` take the same variables. For a raw export add `--summary-export test/load/results/<name>.json` (git-ignored; it can contain tokens, never commit it).
+
+The Socket.IO protocol is spoken by hand because k6 has no Socket.IO client: connect to `/socket.io/?EIO=4&transport=websocket`, answer the engine.io open packet with `40/realtime,{"token":...}`, join with `42/realtime,1["board:join",{boardId}]`, answer the server's `2` ping with `3`.
+
+## Smoke results (verified run, default code, 29 Nov)
+
+Environment: Windows 11, Intel Core i5-13500H (12 cores / 16 threads), 16 GB RAM; full compose stack (PostgreSQL 16, backend on Node 22, nginx) and k6 v2.4.0 in Docker on the same host; k6 reaching the stack through nginx over localhost; `BCRYPT_ROUNDS=10`; rate limits raised as above.
+
+| Script | Load | typical p95 | login p95 | failed / 429 | Thresholds |
+|---|---|---|---|---|---|
+| `mixed.js` | 10 VUs, 5 s ramp, 20 s hold, 5 accounts | 31 ms | 106 ms | 0 % / 0 | pass |
+| `login.js` | same | n/a | 101 ms | 0 % / 0 | pass |
+| `load-board.js` | same | 20 ms | n/a | 0 % / 0 | pass |
+| `move-card.js` | same | 40 ms | n/a | 0 % / 0 | pass |
+
+`websockets.js`: 20 sockets, 10 s ramp, 60 s hold, 5 accounts.
+
+| Metric | Value |
+|---|---|
+| connected / joined | 20 / 20 (100 %) |
+| connect time | p95 20 ms |
+| pings answered (25 s heartbeat) | 40 |
+| unexpected closes | 0 |
+| room events received | 149 |
+
+## Full-run results (to be recorded)
+
+| Date | Machine | VUs | typical p95 | login p95 | failed % | sockets held / hold time | Notes |
+|---|---|---|---|---|---|---|---|
+| | | | | | | | |
+
+If the machine cannot reach 500, run the highest VU count it can hold and state it here as the measured ceiling (Risk R7); the script's thresholds apply unchanged.
+
+## Bottleneck candidates (from reading the code, not yet measured)
+
+Each of these is a hypothesis for the full run; the owner raises a ticket for every one the full run confirms. No ticket exists yet.
+
+| # | Area | Candidate | What to look at in the full run |
+|---|---|---|---|
+| 1 | Card move | `lockBoard()` in `cards.service.ts` takes a pessimistic write lock on the board row, so moves on one board are serialised | `move` p95 with `USERS` small (many VUs per board) vs large |
+| 2 | Board load | `get()` in `boards.service.ts` loads `columns -> cards -> labels` with several round trips | `GET /boards/:id` p95 as `CARDS` grows |
+| 3 | Login | bcrypt (10 rounds) is CPU bound; it is expected to dominate the login p95 and is why login has its own threshold. `BCRYPT_ROUNDS` stays at 10 or more | login p95 against its threshold |
+| 4 | Realtime | Socket.IO runs in the Node event loop with a JWT check on each connect | `ws_connect_ms` and missed pings at 500 sockets |

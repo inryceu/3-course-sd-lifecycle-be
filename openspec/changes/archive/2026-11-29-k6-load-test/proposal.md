@@ -7,7 +7,7 @@ BoardSync has no load-testing evidence for its non-functional requirements. The 
 ## What Changes
 
 - New k6 load-test scripts under `test/load/`: `login.js`, `load-board.js`, `move-card.js`, `mixed.js`, and a WebSocket concurrency script
-- Rate-limit environment variables raised to 600 for the test stack (`RATE_LIMIT_LOGIN`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_REGISTER`) — env-only, no code change
+- Rate-limit environment variables raised for the test stack (`RATE_LIMIT_LOGIN`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_REGISTER`) — env-only, no code change
 - New documentation `docs/testing/load-test.md`: test-machine specification, stack used, k6 commands, results, bottleneck findings, and ticket references
 - Bottlenecks identified from code review (pessimistic board lock on card move, eager relation loading on board load) are documented and turned into KAN tickets, not fixed in code during this change
 
@@ -15,7 +15,7 @@ BoardSync has no load-testing evidence for its non-functional requirements. The 
 
 ### New Capabilities
 
-- `load-testing`: Defines the load-testing non-functional requirements — k6 scripts, p95 API latency thresholds (p95 < 300 ms for typical API requests), WebSocket concurrency targets (starting at 200 VUs, ramping toward 500), ramp procedure, results reporting, and bottleneck handling policy
+- `load-testing`: Defines the load-testing non-functional requirements — k6 scripts, p95 API latency thresholds (p95 < 300 ms for typical API requests), WebSocket concurrency targets (500 by default, smaller runs labelled), ramp procedure, results reporting, and bottleneck handling policy
 
 ### Modified Capabilities
 

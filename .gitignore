@@ -17,7 +17,6 @@ build/
 # IDE & Editor
 .idea/
 .vscode/
-.prettierignore
 *.swp
 *.swo
 *~
@@ -50,3 +49,7 @@ test-results
 #tls
 ssl/
 secrets/
+
+# k6 raw outputs (summary exports, JSON streams) - never commit, they can contain tokens
+test/load/results/
+*.k6.json

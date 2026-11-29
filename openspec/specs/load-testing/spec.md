@@ -9,10 +9,10 @@ Defines load-testing non-functional requirements for BoardSync's REST API and We
 
 The repository SHALL contain k6 scripts under `test/load/` for login, load board, move card, and a mixed scenario.
 
-#### Scenario: Login script authenticates and reuses token
+#### Scenario: Scripts seed their own accounts
 
-- **WHEN** `test/load/login.js` runs with a single VU
-- **THEN** it performs `POST /auth/login`, extracts `accessToken`, and reuses it in subsequent iterations without re-authenticating
+- **WHEN** any script under `test/load/` starts
+- **THEN** `setup()` registers a configurable number of users, each with its own board, columns and cards, and the VUs reuse those tokens, so only the login journey exercises `POST /auth/login`
 
 #### Scenario: Load-board script fetches board detail
 
@@ -40,26 +40,26 @@ Typical API requests SHALL have a p95 latency below 300 ms under the configured 
 
 ### Requirement: WebSocket concurrency target
 
-The system SHALL hold the configured number of concurrent WebSocket connections to `/realtime` for several minutes.
+The system SHALL hold the configured number of concurrent WebSocket connections (default 500) to the `/realtime` Socket.IO namespace for several minutes.
 
-#### Scenario: 200 concurrent WebSocket connections held
+#### Scenario: Configured number of WebSocket connections held
 
-- **WHEN** 200 VUs open Socket.IO connections to `/realtime` with valid JWT handshake and join a board room
-- **THEN** all 200 connections remain open for several minutes without server-initiated disconnect
+- **WHEN** the soak script opens that many connections (engine.io transport at `/socket.io/`, namespace `/realtime`, JWT in the connect packet) and each joins a board room it can access
+- **THEN** every connection is acknowledged, answers the heartbeat, stays open for the hold time without a server-initiated disconnect, and receives the board events produced during the run
+
+#### Scenario: An empty or failed run fails the soak
+
+- **WHEN** no connection succeeds, a connection closes unexpectedly, or no heartbeat or room event is seen
+- **THEN** the script exits non-zero (count-based thresholds, never a Rate threshold alone)
 
 ### Requirement: Rate limits raised for test stack
 
-Rate-limit environment variables SHALL be set to 600 for the test stack to avoid throttling during load tests.
+Rate-limit environment variables SHALL be raised on the test stack above the request rate of the run (values documented in `docs/testing/load-test.md`), because every k6 VU is one client. Production defaults stay untouched.
 
-#### Scenario: Login rate limit is 600 per 5 minutes
+#### Scenario: A throttled response fails the run
 
-- **WHEN** the test stack runs with `RATE_LIMIT_LOGIN=600`
-- **THEN** 600 login attempts from a single client within 5 minutes are not rejected with 429
-
-#### Scenario: Global rate limit is 600 per minute
-
-- **WHEN** the test stack runs with `RATE_LIMIT_PER_MINUTE=600`
-- **THEN** 600 requests per minute from a single client are not rejected with 429
+- **WHEN** any request of a k6 run receives 429
+- **THEN** the `rate_limited` counter is non-zero and the run exits non-zero, so the rate limiter is never mistaken for application capacity
 
 ### Requirement: Load-test results documented
 
@@ -79,11 +79,16 @@ Bottlenecks found during load testing (indexes, N+1 queries) SHALL either be fix
 - **WHEN** a bottleneck is identified during load testing
 - **THEN** it is either fixed in code or documented as a KAN ticket reference in `docs/testing/load-test.md`
 
-### Requirement: Load starts at 200 VUs
+### Requirement: Ramp to 500 VUs, smaller runs labelled
 
-Load tests SHALL start at 200 virtual users rather than 500, with the measured ceiling reported honestly.
+The scripts SHALL ramp to `VUS` virtual users (default 500) over `RAMP`, hold for `HOLD` and ramp down. A run with fewer VUs (smoke or laptop-limited) SHALL be documented as such with its measured ceiling.
 
-#### Scenario: Ramp begins at 200 VUs
+#### Scenario: Default run ramps to 500 VUs
 
-- **WHEN** the mixed k6 scenario runs
-- **THEN** it ramps to 200 VUs initially, with results and any observed ceiling documented in `docs/testing/load-test.md`
+- **WHEN** a script runs without `VUS`
+- **THEN** it ramps to 500 VUs with think time between requests
+
+#### Scenario: Thresholds separate typical requests from login
+
+- **WHEN** a REST script finishes
+- **THEN** `p(95)<300` is evaluated on the requests tagged `kind:typical` only, login has its own threshold, and failed checks or a failed-request rate above 1 % fail the run

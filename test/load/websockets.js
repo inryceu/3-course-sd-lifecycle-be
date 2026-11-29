@@ -1,92 +1,108 @@
+// WebSocket soak: VUS Socket.IO connections to /realtime, each authenticated, joined to its board
+// room and held for HOLD while a mover changes cards over REST and the sockets count the events.
+// k6 has no Socket.IO client, so the engine.io v4 / socket.io v4 packets are spoken by hand:
+//   server "0{...}"            engine.io open        -> send "40/realtime,{token}"  (namespace connect)
+//   server "40/realtime,{sid}" namespace connected   -> send "42/realtime,1[board:join,...]"
+//   server "43/realtime,1[..]" join ack              server "2" ping -> send "3" pong
 import ws from 'k6/ws';
-import http from 'k6/http';
 import { check, sleep } from 'k6';
-import { Counter, Rate } from 'k6/metrics';
+import { Counter, Rate, Trend } from 'k6/metrics';
+import { BASE, API, VUS, RAMP, HOLD, seed, me, rateLimited } from './lib.js';
+import http from 'k6/http';
+
+const NS = '/realtime';
+const toSeconds = (d) => (d.endsWith('m') ? parseFloat(d) * 60 : parseFloat(d));
+const holdSeconds = toSeconds(HOLD);
+const rampSeconds = toSeconds(RAMP);
+
+const wsConnected = new Rate('ws_connected');
+const wsJoined = new Rate('ws_joined');
+const wsUnexpectedClose = new Counter('ws_unexpected_close');
+const wsPings = new Counter('ws_pings_answered');
+const wsEvents = new Counter('ws_board_events');
+const wsConnectTime = new Trend('ws_connect_ms', true);
 
 export const options = {
-  stages: [
-    { duration: '30s', target: 200 },
-    { duration: '2m', target: 200 },
-    { duration: '30s', target: 0 },
-  ],
-  thresholds: {
-    ws_connect_success: ['rate>0.90'],
-    ws_board_join_success: ['rate>0.90'],
-    ws_messages_received: ['count>0'],
+  scenarios: {
+    sockets: {
+      executor: 'per-vu-iterations',
+      vus: VUS,
+      iterations: 1,
+      maxDuration: `${Math.ceil(rampSeconds + holdSeconds + 60)}s`,
+      exec: 'socket',
+    },
+    mover: {
+      executor: 'constant-vus',
+      vus: 1,
+      duration: `${Math.ceil(rampSeconds + holdSeconds)}s`,
+      exec: 'mover',
+    },
   },
+  thresholds: {
+    ws_connected: ['rate>0.99'],
+    ws_joined: ['rate>0.99'],
+    ws_unexpected_close: ['count==0'],
+    ws_pings_answered: ['count>0'], // the soak outlived at least one heartbeat
+    ws_board_events: ['count>0'], // events really reach the joined rooms
+    rate_limited: ['count==0'],
+  },
+  summaryTrendStats: ['avg', 'med', 'p(90)', 'p(95)', 'max'],
 };
 
-export const wsConnectSuccess = new Rate('ws_connect_success');
-export const wsBoardJoinSuccess = new Rate('ws_board_join_success');
-export const wsMessagesReceived = new Counter('ws_messages_received');
+export const setup = seed;
 
-const REST_BASE_URL = (__ENV.BASE_URL || 'http://localhost:3000') + '/api/v1';
-// WebSocket uses the same HTTP port but Socket.IO path, not /api/v1
-const WS_BASE = (__ENV.BASE_URL || 'http://localhost:3000').replace(/^http/, 'ws');
+export function socket(data) {
+  const u = me(data);
+  sleep((rampSeconds * (__VU - 1)) / VUS); // spread the connects over the ramp
+  const started = Date.now();
+  let connected = false;
+  let planned = false;
+  const url = `${BASE.replace(/^http/, 'ws')}/socket.io/?EIO=4&transport=websocket`;
 
-export const TEST_USER = {
-  email: __ENV.LOAD_TEST_EMAIL || 'loadtest-user@example.com',
-  password: __ENV.LOAD_TEST_PASSWORD || 'loadtest-password-123',
-};
-
-function authenticate() {
-  const res = http.post(`${REST_BASE_URL}/auth/login`, JSON.stringify(TEST_USER), {
-    headers: { 'Content-Type': 'application/json' },
+  const res = ws.connect(url, null, (s) => {
+    s.on('message', (msg) => {
+      if (msg[0] === '0') {
+        s.send(`40${NS},${JSON.stringify({ token: u.token })}`);
+      } else if (msg === '2') {
+        s.send('3');
+        wsPings.add(1);
+      } else if (msg.startsWith(`40${NS}`)) {
+        connected = true;
+        wsConnected.add(true);
+        wsConnectTime.add(Date.now() - started);
+        s.send(`42${NS},1${JSON.stringify(['board:join', { boardId: u.boardId }])}`);
+        s.setTimeout(() => {
+          planned = true;
+          s.close();
+        }, holdSeconds * 1000);
+      } else if (msg.startsWith(`44${NS}`)) {
+        wsConnected.add(false); // connect_error, e.g. unauthorized
+        planned = true;
+        s.close();
+      } else if (msg.startsWith(`43${NS},1`)) {
+        wsJoined.add(msg.includes('"ok":true'));
+      } else if (msg.startsWith(`42${NS},["card.`)) {
+        wsEvents.add(1);
+      }
+    });
+    s.on('close', () => {
+      if (!planned) wsUnexpectedClose.add(1);
+    });
+    s.on('error', () => wsConnected.add(false));
   });
-  if (res.status === 200) {
-    try {
-      return JSON.parse(res.body).accessToken;
-    } catch (e) {
-      return null;
-    }
-  }
-  return null;
+  check(res, { 'ws upgrade 101': (r) => r && r.status === 101 });
+  if (!connected) wsConnected.add(false);
 }
 
-export default function () {
-  const token = authenticate();
-  if (!token) {
-    wsConnectSuccess.add(false);
-    return;
-  }
-
-  // Socket.IO v4 WebSocket endpoint with auth token as query parameter
-  // The gateway reads token from handshake.auth.token or Authorization header
-  const wsUrl = `${WS_BASE}/realtime?token=${encodeURIComponent(token)}`;
-
-  const res = ws.connect(wsUrl, {}, (socket) => {
-    socket.on('open', () => {
-      wsConnectSuccess.add(true);
-
-      // Send board:join to join a board room
-      // boardId should come from test data; here we use a placeholder
-      // In practice, load a board first via REST to get a real boardId
-      socket.send(JSON.stringify([42, 'board:join', { boardId: __ENV.TEST_BOARD_ID || '00000000-0000-0000-0000-000000000000' }]));
-
-      socket.on('message', (msg) => {
-        wsMessagesReceived.add(1);
-        try {
-          const parsed = JSON.parse(msg);
-          // Socket.IO sends [42, eventName, payload]
-          if (Array.isArray(parsed) && parsed[1] === 'board:join') {
-            wsBoardJoinSuccess.add(parsed[2] && parsed[2].ok === true);
-          }
-        } catch (e) {
-          // ignore parse errors
-        }
-      });
-
-      socket.on('close', () => {
-        wsConnectSuccess.add(false);
-      });
-    });
-
-    socket.on('error', (e) => {
-      wsConnectSuccess.add(false);
-    });
+// One user keeps moving cards on its board so the sockets in that room get events.
+export function mover(data) {
+  const u = data.users[0];
+  const columnId = u.columns[Math.floor(Math.random() * u.columns.length)];
+  const cardId = u.cards[Math.floor(Math.random() * u.cards.length)];
+  const res = http.patch(`${API}/cards/${cardId}/move`, JSON.stringify({ columnId, position: 0 }), {
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${u.token}` },
+    tags: { name: 'PATCH /cards/:id/move', kind: 'mover' },
   });
-
-  // Hold the connection open for several minutes
-  // The socket callbacks above keep the connection alive
-  sleep(120);
+  if (res.status === 429) rateLimited.add(1);
+  sleep(2);
 }
