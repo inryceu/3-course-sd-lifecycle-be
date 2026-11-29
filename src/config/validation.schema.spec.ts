@@ -23,9 +23,12 @@ const validConfig = {
   JIRA_REDIRECT_URI: 'http://localhost:5173/jira/callback',
   JIRA_SCOPES: 'read:jira-work,write:jira-work,read:jira-user,manage:jira-webhook,offline_access',
   JIRA_WEBHOOK_URL: 'http://localhost:3000/api/v1/jira/webhook',
-  TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-  WEBHOOK_SECRET: 'your-webhook-secret-with-at-least-32-chars',
+  TOKEN_ENCRYPTION_KEY: '7c1e4a9b2d3f5a6e8b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6',
+  WEBHOOK_SECRET: 'dev-webhook-secret-for-local-development-only-32-chars',
 };
+
+// The values committed in .env.example / .env.full.example / .env.dev: public, so never valid in production.
+const PUBLISHED_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 const validate = (config: Record<string, unknown>) =>
   validationSchema.validate(config, { abortEarly: false });
@@ -238,6 +241,49 @@ describe('Configuration validation schema', () => {
 
     it('rejects a webhook secret shorter than 32 characters', () => {
       expect(validate({ ...validConfig, WEBHOOK_SECRET: 'short' }).error).toBeDefined();
+    });
+
+    describe('in production', () => {
+      const production = {
+        ...validConfig,
+        NODE_ENV: 'production',
+        FRONTEND_URL: 'https://app.example.com',
+        JIRA_REDIRECT_URI: 'https://app.example.com/jira/callback',
+        JIRA_WEBHOOK_URL: 'https://app.example.com/api/v1/jira/webhook',
+      };
+
+      it.each([
+        ['the published example key', PUBLISHED_KEY],
+        ['all zeros', '0'.repeat(64)],
+        ['a repeated block', 'deadbeef'.repeat(8)],
+      ])('rejects TOKEN_ENCRYPTION_KEY that is %s', (_label, key) => {
+        const { error } = validate({ ...production, TOKEN_ENCRYPTION_KEY: key });
+        expect(error).toBeDefined();
+        expect(formatValidationError(error)).toContain('TOKEN_ENCRYPTION_KEY');
+      });
+
+      it.each([
+        'change-me-webhook-secret-of-at-least-32-chars',
+        'your-webhook-secret-with-at-least-32-chars',
+        'example-webhook-secret-with-at-least-32-chars',
+      ])('rejects placeholder WEBHOOK_SECRET=%s', (secret) => {
+        const { error } = validate({ ...production, WEBHOOK_SECRET: secret });
+        expect(error).toBeDefined();
+        expect(formatValidationError(error)).toContain('WEBHOOK_SECRET');
+      });
+
+      it('accepts a random key and a non-placeholder webhook secret', () => {
+        expect(validate(production).error).toBeUndefined();
+      });
+    });
+
+    it('accepts the published key and placeholder webhook secret outside production', () => {
+      const { error } = validate({
+        ...validConfig,
+        TOKEN_ENCRYPTION_KEY: PUBLISHED_KEY,
+        WEBHOOK_SECRET: 'change-me-webhook-secret-of-at-least-32-chars',
+      });
+      expect(error).toBeUndefined();
     });
   });
 

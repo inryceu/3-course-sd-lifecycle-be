@@ -28,12 +28,19 @@ const noPlaceholderSecret = Joi.string()
   .custom((value: string, helpers) => {
     const lower = value.toLowerCase();
     if (placeholderPatterns.some((pattern) => lower.includes(pattern))) {
-      return helpers.error('any.invalid', {
-        error: new Error('JWT_SECRET must not look like a placeholder value in production'),
-      });
+      return helpers.error('any.invalid');
     }
     return value;
   });
+
+const encryptionKey = Joi.string().hex().length(64).required();
+
+// A key that is one short block repeated (the published 0123456789abcdef x4, all zeros, ...)
+// is either the example value from the repo or not random; production refuses it.
+const REPEATED_BLOCK = /^(.{1,16})\1+$/;
+const randomEncryptionKey = encryptionKey.custom((value: string, helpers) =>
+  REPEATED_BLOCK.test(value.toLowerCase()) ? helpers.error('any.invalid') : value,
+);
 
 /**
  * Validation schema for environment variables.
@@ -104,10 +111,16 @@ export const validationSchema = Joi.object({
     .when('NODE_ENV', { is: isProduction, then: Joi.string().uri({ scheme: ['https'] }) }),
 
   // Crypto - TOKEN_ENCRYPTION_KEY must be 32 bytes (64 hex chars) for AES-256-GCM
-  TOKEN_ENCRYPTION_KEY: Joi.string().hex().length(64).required(),
+  TOKEN_ENCRYPTION_KEY: encryptionKey.when('NODE_ENV', {
+    is: isProduction,
+    then: randomEncryptionKey,
+  }),
 
   // Webhook
-  WEBHOOK_SECRET: Joi.string().min(32).required(),
+  WEBHOOK_SECRET: Joi.string()
+    .min(32)
+    .required()
+    .when('NODE_ENV', { is: isProduction, then: noPlaceholderSecret }),
 
   // Deadline reminders: seconds between scheduler runs, 0 turns the scheduler off
   REMINDER_INTERVAL_SECONDS: Joi.number().integer().min(0).default(60),
