@@ -1,0 +1,27 @@
+# =============================================================================
+# BoardSync - demo overlay for docker-compose.full.yml (T-60). Use scripts/demo-up.sh:
+#   pnpm demo            # = bash scripts/demo-up.sh  -> http://localhost:8095
+# Runs as its own Compose project (boardsync-demo), so it can sit next to boardsync-full:
+# the fixed container, network, volume and image names of the full stack are reset here.
+# =============================================================================
+services:
+  postgres:
+    container_name: !reset null
+  backend:
+    container_name: !reset null
+    image: boardsync-backend:demo
+  frontend:
+    container_name: !reset null
+    image: boardsync-frontend:demo
+  backup:
+    container_name: !reset null
+
+networks:
+  boardsync_full:
+    name: !reset null
+
+volumes:
+  postgres_data:
+    name: !reset null
+  boardsync-full-backups:
+    name: !reset null

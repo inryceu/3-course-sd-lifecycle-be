@@ -143,6 +143,15 @@ Startup order is gated by health checks (postgres -> backend with migrations app
 
 The per-environment compose files remain: `docker-compose.yml` (development, hot reload) and `docker-compose.prod.yml` (production-like).
 
+### Demo environment with seed data
+
+```bash
+pnpm demo          # build, start and seed Compose project boardsync-demo -> http://localhost:8095
+pnpm demo:down     # remove it with its data
+```
+
+Runs `docker-compose.full.yml` plus the `docker-compose.demo.yml` overlay under its own project name, ports (8095 web, 3015 backend), volumes and `:demo` images, so it can run next to a full stack. Uses the throwaway values of `.env.full.example`; no Jira site is connected. Sign in as `olena.owner@example.com` / `demo-password-2026`. Users, seed data, demo script and rehearsal record: [`docs/runbooks/demo.md`](docs/runbooks/demo.md).
+
 ### Production-like profile (TLS)
 
 `docker-compose.prod.yml` runs postgres, the backend and an nginx reverse proxy that terminates TLS (1.2 and 1.3 only), redirects HTTP to HTTPS and proxies REST and Socket.IO (`wss://`). Only nginx publishes ports; the backend and the database are reachable inside the compose network only (`docker compose -f docker-compose.prod.yml exec postgres psql -U boardsync boardsync_prod` for the database). The backend applies the migrations before it starts listening.

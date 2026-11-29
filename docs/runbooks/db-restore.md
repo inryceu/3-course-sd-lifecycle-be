@@ -125,3 +125,31 @@ Verified on 2026-11-29 in isolated Compose projects with throwaway credentials (
 | `db-restore.sh` without `--yes` refuses | pass |
 | `db-restore.sh --yes` while another session is open: session terminated, data restored | pass |
 | Restore onto a missing database / empty volume | pass |
+
+## Drill log
+
+### 2026-11-29 - final build, demo project (T-60 / KAN-71)
+
+Stack: `boardsync-demo` (`pnpm demo`; backend `dev` `1d3dc68` + KAN-71, frontend `dev` `87835bd`; images `boardsync-backend:demo`, `boardsync-frontend:demo`, `boardsync-demo-backup`) with the seed data of `docs/runbooks/demo.md`. Never run against `boardsync-full`.
+
+```bash
+COMPOSE="docker compose -p boardsync-demo --env-file .env.full.example -f docker-compose.full.yml -f docker-compose.demo.yml"
+$COMPOSE exec backup db-backup.sh                                     # 1. backup
+curl -X DELETE http://localhost:8095/api/v1/boards/<demo board id> -H "Authorization: Bearer <owner token>"   # 2. damage
+$COMPOSE exec postgres psql -U boardsync -d boardsync -c "update users set \"displayName\"='CORRUPTED' where email='taras.dev@example.com'"
+$COMPOSE stop backend                                                 # 3. restore
+$COMPOSE exec backup db-restore.sh --yes
+$COMPOSE up -d --wait backend
+curl http://localhost:8095/api/v1/health/ready                         # 4. verify (plus the row counts below and a login)
+```
+
+| Step            | Result                                                                                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Data before     | 4 users, 1 board, 8 cards (6 with Jira keys), 4 comments, 4 labels                                                                                                                   |
+| Backup          | `db-backup: ok: /backups/boardsync-20261129-200648.dump (47017 bytes)`, 0.8 s; volume also held the dumps taken at each container start (826 B empty schema, 45 980 B after seeding) |
+| Damage          | board deleted through the API (204, cascade): 0 boards, 0 cards, 0 comments, 0 labels; one user renamed with SQL                                                                     |
+| Restore         | `db-restore.sh --yes` restored the newest dump; `pg_restore` itself took under 1 s (both log lines at 20:07:03), stopping the backend about 11 s                                     |
+| Back to service | backend healthy again 31 s after `stop backend` (stop + restore + start + migrations check + healthcheck); `/health/ready` `{"status":"ok","database":"up"}`                         |
+| Data after      | 4 users, 1 board, 8 cards (6 keyed), 4 comments, 4 labels; the renamed user is "Taras Shevchuk" again; owner login works and `GET /boards/<id>` returns 200                          |
+
+Outcome: pass. RPO on this stack is the age of the newest dump (daily at 03:00 plus one at every container start); the measured RTO for a small database is about half a minute.
