@@ -212,6 +212,7 @@ Every variable is validated at startup (`src/config/validation.schema.ts`); the 
 | `OUTBOX_MAX_ATTEMPTS`                                                                       | no (`10000`)         | safety cap on attempts per row (the age limit normally comes first)                                                                                                                          |
 | `OUTBOX_POLL_INTERVAL_SECONDS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_CONCURRENCY`                   | no (`5`, `20`, `5`)  | outbox worker poll period (`0` = off), rows claimed per round, parallel sends                                                                                                                |
 | `OUTBOX_LOCK_STALE_MS`, `OUTBOX_SENT_RETENTION_DAYS`                                        | no (`30000`, `7`)    | a claim older than this is reclaimed; how long `SENT` rows are kept                                                                                                                          |
+| `SYNC_LOG_RETENTION_DAYS`                                                                   | no (`30`)            | days a Jira sync log row is kept; older rows are purged by the 6-hourly webhook sweep                                                                                                        |
 
 ## API documentation and user guide
 
