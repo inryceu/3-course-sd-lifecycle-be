@@ -1,6 +1,6 @@
 # Backend module structure and boundaries
 
-BoardSync's backend is a **modular monolith** (see [`ARCHITECTURE.md`](../../ARCHITECTURE.md)): one process, one deployable, one PostgreSQL database, and four feature modules that four people build in parallel. This document turns the rules into code-level conventions that the CI enforces.
+BoardSync's backend is a **modular monolith** (see [`ARCHITECTURE.md`](ARCHITECTURE.md)): one process, one deployable, one PostgreSQL database, and four feature modules that four people build in parallel. This document turns the rules into code-level conventions that the CI enforces.
 
 ## Layout of a module
 
