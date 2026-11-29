@@ -16,7 +16,11 @@ export const DOMAIN_EVENT_TYPES = [
   'member.removed',
 ] as const;
 
-export type DomainEventType = (typeof DOMAIN_EVENT_TYPES)[number];
+/** Server-internal events: never sent to sockets, so not part of `ws-events.md`. */
+export const INTERNAL_EVENT_TYPES = ['board.deleted', 'card.deleted'] as const;
+
+export type DomainEventType =
+  (typeof DOMAIN_EVENT_TYPES)[number] | (typeof INTERNAL_EVENT_TYPES)[number];
 
 export interface CardSnapshot {
   id: string;
@@ -72,6 +76,10 @@ export interface EventPayloads {
   'board.updated': { board: BoardSnapshot };
   'notification.created': { recipientId: string; notification: NotificationSnapshot };
   'member.removed': { userId: string };
+  /** Internal: lets other modules drop what they keep by board id (Jira sync). */
+  'board.deleted': Record<string, never>;
+  /** Internal: lets other modules drop what they keep by card id. Clients get `board.updated`. */
+  'card.deleted': { cardId: string };
 }
 
 export interface DomainEventOf<T extends DomainEventType> {

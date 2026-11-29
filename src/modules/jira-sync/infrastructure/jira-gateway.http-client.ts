@@ -30,6 +30,7 @@ import {
   ListWebhooksResult,
   RegisterWebhookInput,
   RegisterWebhookResult,
+  DeleteWebhooksInput,
   RefreshWebhooksInput,
   RefreshWebhooksResult,
   SearchIssuesInput,
@@ -76,7 +77,7 @@ const PROJECT_PAGE_SIZE = 50;
 const SCOPE_WRITE = 'write:jira-work';
 const SCOPE_MANAGE_WEBHOOK = 'manage:jira-webhook';
 
-type HttpMethod = 'GET' | 'POST' | 'PUT';
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 type RefreshReason = 'proactive' | 'unauthorized';
 
 interface RequestSpec {
@@ -342,6 +343,18 @@ export class JiraGatewayHttpClient implements JiraGateway {
       scope: SCOPE_MANAGE_WEBHOOK,
       body: { webhookIds: input.webhookIds },
       idempotent: true,
+    });
+  }
+
+  async deleteWebhooks(input: DeleteWebhooksInput): Promise<void> {
+    // Jira answers 202 with an empty body.
+    await this.requestJson<unknown>(input.boardId, {
+      method: 'DELETE',
+      path: '/webhook',
+      scope: SCOPE_MANAGE_WEBHOOK,
+      body: { webhookIds: input.webhookIds },
+      idempotent: true,
+      timeBudgetMs: input.timeBudgetMs,
     });
   }
 

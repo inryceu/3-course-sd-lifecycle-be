@@ -6,6 +6,7 @@ import { BoardRole, DEFAULT_COLUMNS } from '../domain/board-role';
 import { BoardMembershipEntity } from '../infrastructure/persistence/board-membership.entity';
 import { BoardEntity } from '../infrastructure/persistence/board.entity';
 import { BoardColumnEntity } from '../infrastructure/persistence/column.entity';
+import { NotificationEntity } from '../infrastructure/persistence/notification.entity';
 import { BoardAccessService } from './board-access.service';
 import { toBoardSnapshot } from './board-events';
 import { BoardDetailView, BoardView, toBoardDetailView, toBoardView } from './views';
@@ -111,6 +112,14 @@ export class BoardsService {
 
   async remove(userId: string, boardId: string): Promise<void> {
     await this.access.requireAdmin(userId, boardId);
-    await this.boards.delete({ id: boardId });
+    await this.dataSource.transaction(async (manager) => {
+      // Notifications reference the board by plain id (no FK), so they go with it here.
+      await manager.delete(NotificationEntity, { boardId });
+      await manager.delete(BoardEntity, { id: boardId });
+    });
+    // Other modules (Jira sync) drop what they keep for the board.
+    await this.events.publish(
+      createEvent('board.deleted', { boardId, actorId: userId, payload: {} }),
+    );
   }
 }

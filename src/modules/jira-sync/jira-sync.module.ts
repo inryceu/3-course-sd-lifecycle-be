@@ -42,6 +42,7 @@ import { JiraWebhookController } from './presentation/jira-webhook.controller';
 import { BoardsModule } from '../boards';
 import { JiraOutboxAdminService } from './application/jira-outbox-admin.service';
 import { JiraOutboxDeadLetterListener } from './application/jira-outbox-dead-letter.listener';
+import { JiraDataCleanupService } from './application/jira-data-cleanup.service';
 import { JiraOutboxController } from './presentation/jira-outbox.controller';
 
 @Module({
@@ -85,6 +86,7 @@ import { JiraOutboxController } from './presentation/jira-outbox.controller';
     JiraWebhookAuthenticityService,
     JiraWebhookDeliveryService,
     JiraWebhookLifecycleService,
+    JiraDataCleanupService,
     JiraWebhookService,
     JiraSyncLogsService,
     AesGcmTokenCipher,
