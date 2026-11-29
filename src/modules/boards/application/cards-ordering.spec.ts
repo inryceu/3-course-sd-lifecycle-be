@@ -16,8 +16,8 @@ describe('CardsService - Move and Ordering', () => {
           createQueryBuilder: () => ({
             setLock: () => ({ where: () => ({ getOne: jest.fn().mockResolvedValue({}) }) }),
           }),
+          find: jest.fn().mockResolvedValue([{ columnId: 'col-1', position: 0 }]),
           findOne: jest.fn().mockImplementation((entity: unknown) => {
-            if (entity === CardEntity) return { columnId: 'col-1', position: 0 };
             if (entity === BoardColumnEntity) return { id: 'col-2', boardId: 'b1' };
             return null;
           }),
@@ -41,7 +41,7 @@ describe('CardsService - Move and Ordering', () => {
 
     const cardMock = { boardId: 'b1' };
     jest
-      .spyOn(service as unknown as { findCard: () => Promise<unknown> }, 'findCard')
+      .spyOn(service as unknown as { findCardRef: () => Promise<unknown> }, 'findCardRef')
       .mockResolvedValue(cardMock);
 
     await expect(
@@ -215,30 +215,31 @@ describe('CardsService - Move and Ordering', () => {
         const manager = {
           createQueryBuilder: () => ({
             setLock: () => ({ where: () => ({ getOne: jest.fn().mockResolvedValue({}) }) }),
-            update: () => ({ set: () => ({ where: () => ({ execute: jest.fn() }) }) }),
+            update: () => ({
+              set: () => ({
+                where: () => ({
+                  returning: () => ({
+                    execute: jest.fn().mockResolvedValue({ raw: [{ updatedAt: new Date() }] }),
+                  }),
+                }),
+              }),
+            }),
           }),
+          find: jest.fn().mockResolvedValue([
+            {
+              id: 'card-1',
+              columnId: 'col-1',
+              position: 1,
+              boardId: 'b1',
+              labels: [],
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              moveTo: jest.fn(),
+            },
+          ]),
           findOne: jest.fn().mockImplementation((entity: unknown) => {
-            if (entity === CardEntity) {
-              return {
-                id: 'card-1',
-                columnId: 'col-1',
-                position: 1,
-                boardId: 'b1',
-                labels: [],
-                moveTo: jest.fn(),
-              };
-            }
             if (entity === BoardColumnEntity) return { id: 'col-1', boardId: 'b1' };
             return null;
-          }),
-          findOneOrFail: jest.fn().mockResolvedValue({
-            id: 'card-1',
-            columnId: 'col-1',
-            position: 1,
-            boardId: 'b1',
-            labels: [],
-            createdAt: new Date(),
-            updatedAt: new Date(),
           }),
           count: jest.fn().mockResolvedValue(3),
           update: jest.fn(),
@@ -262,7 +263,7 @@ describe('CardsService - Move and Ordering', () => {
 
     const cardMock = { boardId: 'b1', columnId: 'col-1', position: 1, labels: [] };
     jest
-      .spyOn(service as unknown as { findCard: () => Promise<unknown> }, 'findCard')
+      .spyOn(service as unknown as { findCardRef: () => Promise<unknown> }, 'findCardRef')
       .mockResolvedValue(cardMock);
 
     await expect(

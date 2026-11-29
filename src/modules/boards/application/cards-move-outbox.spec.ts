@@ -18,19 +18,10 @@ function setup(
 ) {
   const jiraIssueKey = options.jiraIssueKey === undefined ? 'KAN-1' : options.jiraIssueKey;
   const targetColumnId = options.targetColumnId ?? 'col-2';
+  // The move is built from the row the transaction loaded; the UPDATE only returns the timestamp.
   const current = {
     id: 'card-1',
     columnId: 'col-1',
-    position: 0,
-    boardId: 'b1',
-    moveTo: jest.fn(function (this: Record<string, unknown>, target: { id: string }, p: number) {
-      this.columnId = target.id;
-      this.position = p;
-    }),
-  };
-  const moved = {
-    id: 'card-1',
-    columnId: targetColumnId,
     position: 0,
     boardId: 'b1',
     title: 'Card',
@@ -41,6 +32,10 @@ function setup(
     labels: [],
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
+    moveTo: jest.fn(function (this: Record<string, unknown>, target: { id: string }, p: number) {
+      this.columnId = target.id;
+      this.position = p;
+    }),
   };
   const builder = {
     setLock: jest.fn().mockReturnThis(),
@@ -51,19 +46,21 @@ function setup(
       id: 'b1',
       jiraProjectKey: options.jiraProjectKey === undefined ? 'KAN' : options.jiraProjectKey,
     }),
-    execute: jest.fn().mockResolvedValue(undefined),
+    returning: jest.fn().mockReturnThis(),
+    execute: jest
+      .fn()
+      .mockResolvedValue({ raw: [{ updatedAt: new Date('2026-01-02T00:00:00Z') }] }),
   };
   const manager = {
     createQueryBuilder: jest.fn(() => builder),
+    find: jest.fn().mockResolvedValue([current]),
     findOne: jest.fn().mockImplementation((entity: unknown) => {
-      if (entity === CardEntity) return Promise.resolve(current);
       if (entity === BoardColumnEntity)
         return Promise.resolve({ id: targetColumnId, boardId: 'b1' });
       return Promise.resolve(null);
     }),
     count: jest.fn().mockResolvedValue(3),
     update: jest.fn().mockResolvedValue(undefined),
-    findOneOrFail: jest.fn().mockResolvedValue(moved),
   } as unknown as EntityManager;
   const dataSource = {
     transaction: jest.fn((work: (m: EntityManager) => Promise<unknown>) => work(manager)),
@@ -84,7 +81,7 @@ function setup(
     outbox as unknown as OutboxService,
   );
   jest
-    .spyOn(service as unknown as { findCard: () => Promise<unknown> }, 'findCard')
+    .spyOn(service as unknown as { findCardRef: () => Promise<unknown> }, 'findCardRef')
     .mockResolvedValue({ boardId: 'b1' });
   return { service, outbox, events, manager };
 }

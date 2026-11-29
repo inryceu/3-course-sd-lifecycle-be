@@ -12,6 +12,7 @@ import { CardsService } from './cards.service';
 import { OutboxService } from '../../../common/outbox/outbox.service';
 
 const T0 = new Date('2026-10-27T10:00:00.000Z');
+const T1 = new Date('2026-10-28T10:00:00.000Z');
 
 const card = (over: Partial<CardEntity> = {}): CardEntity =>
   Object.assign(new CardEntity(), {
@@ -33,27 +34,50 @@ const card = (over: Partial<CardEntity> = {}): CardEntity =>
 const column = (id: string, boardId = 'b1') =>
   Object.assign(new BoardColumnEntity(), { id, boardId });
 
-/** A query builder whose chained calls are recorded; `update` records the SET and WHERE text. */
+/**
+ * A query builder whose chained calls are recorded; a neighbour shift records its SET and WHERE
+ * text in `calls`, the write of the moved card itself (plain values) in `writes`.
+ */
 function recorder() {
   const calls: { set?: string; where?: string }[] = [];
+  const writes: object[] = [];
+  let shifting = false;
   const qb = {
     setLock: () => qb,
-    update: () => {
-      calls.push({});
-      return qb;
-    },
-    set: (values: { position: () => string }) => {
-      calls[calls.length - 1].set = values.position();
+    update: () => qb,
+    set: (values: { position: unknown }) => {
+      shifting = typeof values.position === 'function';
+      if (shifting) calls.push({ set: (values.position as () => string)() });
+      else writes.push(values);
       return qb;
     },
     where: (text: string) => {
-      if (calls.length) calls[calls.length - 1].where = text;
+      if (shifting) calls[calls.length - 1].where = text;
       return qb;
     },
+    returning: () => qb,
     getOne: () => Promise.resolve({ id: 'b1' }),
-    execute: () => Promise.resolve(),
+    execute: () => Promise.resolve({ raw: [{ updatedAt: T1 }], affected: 1 }),
   };
-  return { qb, calls };
+  return { qb, calls, writes };
+}
+
+/** A query builder for the targeted `cards` UPDATE; records the SET values and the WHERE params. */
+function cardUpdate() {
+  const updates: { set: Record<string, unknown>; params?: Record<string, unknown> }[] = [];
+  const qb = {
+    update: () => qb,
+    set: (set: Record<string, unknown>) => {
+      updates.push({ set });
+      return qb;
+    },
+    where: (_text: string, params?: Record<string, unknown>) => {
+      updates[updates.length - 1].params = params;
+      return qb;
+    },
+    execute: () => Promise.resolve({ affected: 1 }),
+  };
+  return { qb, updates };
 }
 
 interface Setup {
@@ -69,12 +93,14 @@ interface Setup {
 }
 
 function build(setup: Setup = {}) {
-  const { qb, calls } = recorder();
+  const { qb, calls, writes } = recorder();
+  const { qb: cardQb, updates } = cardUpdate();
   const manager = {
     createQueryBuilder: (entity?: unknown) => (entity === BoardEntity ? qb : qb),
     findOne: jest.fn((entity: unknown) =>
       Promise.resolve(entity === CardEntity ? setup.card : setup.column),
     ),
+    find: jest.fn(() => Promise.resolve(setup.card ? [setup.card] : [])),
     findOneOrFail: jest.fn(() => Promise.resolve(setup.card)),
     count: jest.fn().mockResolvedValue(setup.count ?? 0),
     create: jest.fn((_e: unknown, values: object) => Object.assign(card(), values)),
@@ -107,11 +133,17 @@ function build(setup: Setup = {}) {
     getRepository: (entity: unknown) => repos.get(entity),
   } as unknown as DataSource;
   const cards = {
-    find: jest.fn().mockResolvedValue([card()]),
+    find: jest
+      .fn()
+      .mockResolvedValue(
+        setup.storedCard === null
+          ? []
+          : [setup.storedCard === undefined ? card() : setup.storedCard],
+      ),
     findOne: jest
       .fn()
       .mockResolvedValue(setup.storedCard === undefined ? card() : setup.storedCard),
-    save: jest.fn((entity: CardEntity) => Promise.resolve(entity)),
+    createQueryBuilder: () => cardQb,
   };
   const columns = {
     findOne: jest
@@ -134,7 +166,7 @@ function build(setup: Setup = {}) {
     { publish } as unknown as EventPublisher,
     { enqueue: jest.fn() } as unknown as OutboxService,
   );
-  return { service, manager, dataSource, cards, access, publish, calls };
+  return { service, manager, dataSource, cards, access, publish, calls, writes, updates };
 }
 
 const published = (publish: jest.Mock) =>
@@ -234,19 +266,22 @@ describe('CardsService.create', () => {
 
 describe('CardsService.update', () => {
   it('changes only the sent fields and announces card.updated', async () => {
-    const stored = card({ title: 'Old', description: 'keep', deadline: T0 });
-    const { service, cards, publish } = build({ storedCard: stored });
+    const stored = card({ title: 'New', description: 'keep', deadline: T0 });
+    const { service, updates, publish } = build({ storedCard: stored });
     const view = await service.update('u1', 'c1', { title: 'New' });
-    expect(cards.save).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'New', description: 'keep', deadline: T0 }),
-    );
-    expect(view.title).toBe('New');
+    // Only the sent field is written; the others are neither read back nor overwritten.
+    expect(updates).toEqual([
+      { set: { title: 'New' }, params: { cardId: 'c1', deadline: undefined } },
+    ]);
+    expect(view).toMatchObject({ title: 'New', description: 'keep' });
     expect(published(publish)).toEqual(['card.updated']);
   });
 
   it('clears the description and the deadline when null is sent', async () => {
-    const { service } = build({ storedCard: card({ description: 'x', deadline: T0 }) });
+    const { service, updates } = build({ storedCard: card({ description: null, deadline: null }) });
     const view = await service.update('u1', 'c1', { description: null, deadline: null });
+    expect(updates[0].set).toMatchObject({ description: null, deadline: null });
+    expect(updates[0].params).toMatchObject({ deadline: null });
     expect(view).toMatchObject({ description: null, deadline: null });
   });
 
@@ -255,7 +290,7 @@ describe('CardsService.update', () => {
     await expect(viewer.service.update('u', 'c1', { title: 'x' })).rejects.toBeInstanceOf(
       ForbiddenException,
     );
-    expect(viewer.cards.save).not.toHaveBeenCalled();
+    expect(viewer.updates).toEqual([]);
     expect(viewer.publish).not.toHaveBeenCalled();
 
     const missing = build({ storedCard: null });
@@ -291,16 +326,21 @@ describe('CardsService.move', () => {
     ).rejects.toThrow('Position must be between 0 and 2');
   });
 
-  it('rejects a column of another board as 400 and writes nothing', async () => {
-    const { service, manager, publish } = build({
+  it('answers 404 for a column of another board and writes nothing', async () => {
+    // The lookup is scoped to the card's board, so a foreign column is simply not found.
+    const { service, manager, writes, calls, publish } = build({
       card: card({ columnId: 'col-1' }),
-      column: column('other', 'b2'),
+      column: null,
       count: 1,
     });
     await expect(
       service.move('u1', 'c1', { columnId: 'other', position: 0 }),
-    ).rejects.toBeInstanceOf(BadRequestException);
-    expect(manager.update).not.toHaveBeenCalled();
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(manager.findOne).toHaveBeenCalledWith(BoardColumnEntity, {
+      where: { id: 'other', boardId: 'b1' },
+    });
+    expect(writes).toEqual([]);
+    expect(calls).toEqual([]);
     expect(publish).not.toHaveBeenCalled();
   });
 
@@ -377,20 +417,15 @@ describe('CardsService.move', () => {
   });
 
   it('stores the new column and position and announces card.moved with both columns', async () => {
-    const moved = card({ columnId: 'col-2', position: 1 });
-    const { service, manager, publish } = build({
+    const { service, writes, publish } = build({
       card: card({ columnId: 'col-1', position: 0 }),
       column: column('col-2'),
       count: 2,
     });
-    manager.findOneOrFail.mockResolvedValue(moved);
     const view = await service.move('u1', 'c1', { columnId: 'col-2', position: 1 });
-    expect(manager.update).toHaveBeenCalledWith(
-      CardEntity,
-      { id: 'c1' },
-      { columnId: 'col-2', position: 1 },
-    );
-    expect(view).toMatchObject({ columnId: 'col-2', position: 1 });
+    expect(writes).toEqual([{ columnId: 'col-2', position: 1 }]);
+    // The view carries the timestamp the UPDATE returned.
+    expect(view).toMatchObject({ columnId: 'col-2', position: 1, updatedAt: T1.toISOString() });
     expect(publish.mock.calls[0][0]).toMatchObject({
       type: 'card.moved',
       actorId: 'u1',
@@ -427,20 +462,22 @@ describe('CardsService.remove', () => {
 
 describe('CardsService.assign', () => {
   it('sets a member as assignee and clears with null without a membership lookup', async () => {
-    const withMember = build({ storedCard: card() });
+    const withMember = build({ storedCard: card({ assigneeId: 'u2' }) });
     expect((await withMember.service.assign('u1', 'c1', 'u2')).assigneeId).toBe('u2');
+    expect(withMember.updates[0].set).toMatchObject({ assigneeId: 'u2' });
 
-    const clear = build({ storedCard: card({ assigneeId: 'u2' }), member: false });
+    const clear = build({ storedCard: card({ assigneeId: null }), member: false });
     expect((await clear.service.assign('u1', 'c1', null)).assigneeId).toBeNull();
+    expect(clear.updates[0].set).toMatchObject({ assigneeId: null });
     expect(published(clear.publish)).toEqual(['card.updated']);
   });
 
   it('rejects a non-member and saves nothing', async () => {
-    const { service, cards, publish } = build({ member: false });
+    const { service, updates, publish } = build({ member: false });
     await expect(service.assign('u1', 'c1', 'stranger')).rejects.toBeInstanceOf(
       BadRequestException,
     );
-    expect(cards.save).not.toHaveBeenCalled();
+    expect(updates).toEqual([]);
     expect(publish).not.toHaveBeenCalled();
   });
 

@@ -54,14 +54,15 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
   }
 
   const positions = async (boardId: string) =>
-    (await ds.query(
+    await ds.query(
       `SELECT id, title, column_id, position FROM cards WHERE board_id = $1 ORDER BY column_id, position`,
       [boardId],
-    )) as { id: string; title: string; column_id: string; position: number }[];
+    );
 
   const expectDensePositions = (rows: { column_id: string; position: number }[]) => {
     const byColumn = new Map<string, number[]>();
-    for (const row of rows) byColumn.set(row.column_id, [...(byColumn.get(row.column_id) ?? []), row.position]);
+    for (const row of rows)
+      byColumn.set(row.column_id, [...(byColumn.get(row.column_id) ?? []), row.position]);
     for (const list of byColumn.values()) expect(list).toEqual(list.map((_, i) => i));
   };
 
@@ -153,10 +154,10 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
       gate.release();
       expect((await rename).status).toBe(200);
 
-      const cols = (await ds.query(
+      const cols = await ds.query(
         `SELECT id, title, position FROM columns WHERE board_id = $1 ORDER BY position`,
         [b.id],
-      )) as { id: string; title: string; position: number }[];
+      );
       expect(cols.map((c) => c.position)).toEqual(cols.map((_, i) => i));
       expect(cols.find((c) => c.id === first.id)).toMatchObject({ title: 'Renamed', position: 2 });
     });
@@ -181,9 +182,7 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
       gate.release();
       expect((await first).status).toBe(200);
 
-      const [row] = (await ds.query(`SELECT title, description FROM boards WHERE id = $1`, [
-        b.id,
-      ])) as { title: string; description: string }[];
+      const [row] = await ds.query(`SELECT title, description FROM boards WHERE id = $1`, [b.id]);
       expect(row).toEqual({ title: 'New title', description: 'New description' });
     });
   });
@@ -209,17 +208,21 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
       .set(bearer(u))
       .then((r) => r);
     await gate.hit;
-    await request(server).put(`${PREFIX}/cards/${card.id}/labels/${l2.id}`).set(bearer(u)).expect(200);
+    await request(server)
+      .put(`${PREFIX}/cards/${card.id}/labels/${l2.id}`)
+      .set(bearer(u))
+      .expect(200);
     gate.release();
     expect((await first).status).toBe(200);
 
-    const rows = (await ds.query(`SELECT label_id FROM card_labels WHERE card_id = $1`, [
-      card.id,
-    ])) as { label_id: string }[];
+    const rows = await ds.query(`SELECT label_id FROM card_labels WHERE card_id = $1`, [card.id]);
     expect(rows.map((r) => r.label_id).sort()).toEqual([l1.id, l2.id].sort());
 
     // Attaching again is a no-op, detaching removes exactly one.
-    await request(server).put(`${PREFIX}/cards/${card.id}/labels/${l1.id}`).set(bearer(u)).expect(200);
+    await request(server)
+      .put(`${PREFIX}/cards/${card.id}/labels/${l1.id}`)
+      .set(bearer(u))
+      .expect(200);
     const detached = await request(server)
       .delete(`${PREFIX}/cards/${card.id}/labels/${l1.id}`)
       .set(bearer(u))
@@ -232,7 +235,11 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
     const b = await createBoard(app, u);
     const card = await createCard(app, u, b.columns[0].id);
     const deadline = new Date(Date.now() + 3600_000).toISOString();
-    await request(server).patch(`${PREFIX}/cards/${card.id}`).set(bearer(u)).send({ deadline }).expect(200);
+    await request(server)
+      .patch(`${PREFIX}/cards/${card.id}`)
+      .set(bearer(u))
+      .send({ deadline })
+      .expect(200);
     await request(server)
       .put(`${PREFIX}/cards/${card.id}/assignee`)
       .set(bearer(u))
@@ -252,10 +259,10 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
     expect((await patch).status).toBe(200);
     await reminders.runOnce();
 
-    const [{ n }] = (await ds.query(
+    const [{ n }] = await ds.query(
       `SELECT count(*)::int n FROM notifications WHERE type = 'deadline.reminder' AND payload->>'cardId' = $1`,
       [card.id],
-    )) as { n: number }[];
+    );
     expect(n).toBe(1);
   });
 
@@ -284,9 +291,7 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
       .expect(204);
     await app.get(DeadlineRemindersService).runOnce();
 
-    const [row] = (await ds.query(`SELECT assignee_id FROM cards WHERE id = $1`, [card.id])) as {
-      assignee_id: string | null;
-    }[];
+    const [row] = await ds.query(`SELECT assignee_id FROM cards WHERE id = $1`, [card.id]);
     expect(row.assignee_id).toBeNull();
     const notifications = await request(server)
       .get(`${PREFIX}/notifications`)
@@ -301,29 +306,37 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
     const b = await createBoard(app, admin);
     const card = await createCard(app, admin, b.columns[0].id);
     // An assignment that raced the removal (assign checked membership before it was removed).
-    await ds.query(`UPDATE cards SET assignee_id = $1, deadline = now() + interval '1 hour' WHERE id = $2`, [
-      stranger.id,
-      card.id,
-    ]);
+    await ds.query(
+      `UPDATE cards SET assignee_id = $1, deadline = now() + interval '1 hour' WHERE id = $2`,
+      [stranger.id, card.id],
+    );
     await app.get(DeadlineRemindersService).runOnce();
-    const [{ n }] = (await ds.query(
+    const [{ n }] = await ds.query(
       `SELECT count(*)::int n FROM notifications WHERE recipient_id = $1`,
       [stranger.id],
-    )) as { n: number }[];
+    );
     expect(n).toBe(0);
   });
 
   it('SEC-3: a password longer than 72 UTF-8 bytes is rejected on register', async () => {
     const response = await request(server)
       .post(`${PREFIX}/auth/register`)
-      .send({ email: `sec3-${Date.now()}@example.com`, password: 'я'.repeat(37), displayName: 'x' });
+      .send({
+        email: `sec3-${Date.now()}@example.com`,
+        password: 'я'.repeat(37),
+        displayName: 'x',
+      });
     expect(response.status).toBe(400);
     expect(JSON.stringify(response.body.message)).toContain('72 bytes');
 
     // 72 bytes exactly is fine.
     await request(server)
       .post(`${PREFIX}/auth/register`)
-      .send({ email: `sec3b-${Date.now()}@example.com`, password: 'я'.repeat(36), displayName: 'x' })
+      .send({
+        email: `sec3b-${Date.now()}@example.com`,
+        password: 'я'.repeat(36),
+        displayName: 'x',
+      })
       .expect(201);
   });
 
@@ -366,7 +379,9 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
     gate.release();
     expect((await removal).status).toBe(403);
     expect(
-      await ds.getRepository(BoardMembershipEntity).exists({ where: { boardId: b.id, userId: m.id } }),
+      await ds
+        .getRepository(BoardMembershipEntity)
+        .exists({ where: { boardId: b.id, userId: m.id } }),
     ).toBe(true);
   });
 
@@ -380,7 +395,10 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
       .send({ email: invitee.email, role: 'VIEWER' })
       .expect(201);
 
-    const list = await request(server).get(`${PREFIX}/notifications`).set(bearer(invitee)).expect(200);
+    const list = await request(server)
+      .get(`${PREFIX}/notifications`)
+      .set(bearer(invitee))
+      .expect(200);
     expect(list.body.items).toHaveLength(1);
     expect(list.body.items[0]).toMatchObject({
       type: 'board.invited',
@@ -397,7 +415,11 @@ describe('Boards concurrency and audit regressions (e2e)', () => {
 
     const log: string[] = [];
     const original = PostgresQueryRunner.prototype.query;
-    PostgresQueryRunner.prototype.query = function (this: unknown, query: string, ...rest: unknown[]) {
+    PostgresQueryRunner.prototype.query = function (
+      this: unknown,
+      query: string,
+      ...rest: unknown[]
+    ) {
       log.push(query);
       return (original as (...args: unknown[]) => unknown).call(this, query, ...rest) as never;
     } as never;
