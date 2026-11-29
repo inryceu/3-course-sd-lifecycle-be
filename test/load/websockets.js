@@ -20,9 +20,9 @@ export const wsConnectSuccess = new Rate('ws_connect_success');
 export const wsBoardJoinSuccess = new Rate('ws_board_join_success');
 export const wsMessagesReceived = new Counter('ws_messages_received');
 
-const BASE_URL = __ENV.BASE_URL || 'http://localhost:3000';
-// Convert http URL to ws URL for Socket.IO
-const WS_BASE = BASE_URL.replace(/^http/, 'ws');
+const REST_BASE_URL = (__ENV.BASE_URL || 'http://localhost:3000') + '/api/v1';
+// WebSocket uses the same HTTP port but Socket.IO path, not /api/v1
+const WS_BASE = (__ENV.BASE_URL || 'http://localhost:3000').replace(/^http/, 'ws');
 
 export const TEST_USER = {
   email: __ENV.LOAD_TEST_EMAIL || 'loadtest-user@example.com',
@@ -30,7 +30,7 @@ export const TEST_USER = {
 };
 
 function authenticate() {
-  const res = http.post(`${BASE_URL}/auth/login`, JSON.stringify(TEST_USER), {
+  const res = http.post(`${REST_BASE_URL}/auth/login`, JSON.stringify(TEST_USER), {
     headers: { 'Content-Type': 'application/json' },
   });
   if (res.status === 200) {

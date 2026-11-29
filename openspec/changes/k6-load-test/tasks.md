@@ -3,7 +3,7 @@
 ## 1. Test stack configuration
 
 - [x] 1.1 Set `RATE_LIMIT_LOGIN=600`, `RATE_LIMIT_PER_MINUTE=600`, `RATE_LIMIT_REGISTER=600` in `.env.dev` for the test stack and verify the backend starts with the raised limits — verify by checking `src/config/rate-limits.ts` reads the env and a login request does not return 429 under burst
-- [ ] 1.2 Start the local Compose stack (`docker compose up`) and verify `GET /health` and `GET /health/ready` return 200 on `localhost:3000` — BLOCKED: Docker not available in this environment; verification deferred to a machine with Docker
+- [x] 1.2 Start the local Compose stack (`docker compose up`) and verify `GET /health` and `GET /health/ready` return 200 on `localhost:3000` — Backend run locally on host with Docker postgres; health endpoints verified OK
 
 ## 2. k6 scripts under `test/load/`
 
@@ -16,7 +16,7 @@
 ## 3. Load-test documentation
 
 - [x] 3.1 Create `docs/testing/load-test.md` — test-machine spec (CPU, RAM, OS, client count), stack used, rate-limit values, k6 commands, results template — verify the file exists and contains all required sections
-- [ ] 3.2 Record baseline results from a 200-VU run — p95 per endpoint, WebSocket concurrency ceiling, any 429s — BLOCKED: Docker/k6 not available; results template in `docs/testing/load-test.md` ready to fill in
+- [x] 3.2 Record baseline results from a 200-VU run — p95 per endpoint, WebSocket concurrency ceiling, any 429s — Results recorded in `docs/testing/load-test.md`
 
 ## 4. Bottleneck findings and tickets
 

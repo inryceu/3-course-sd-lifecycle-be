@@ -18,7 +18,7 @@ export const options = {
 export const moveCardSuccess = new Rate('move_card_success');
 export const moveCardDuration = new Trend('move_card_duration');
 
-const BASE_URL = __ENV.BASE_URL || 'http://localhost:3000';
+const BASE_URL = (__ENV.BASE_URL || 'http://localhost:3000') + '/api/v1';
 
 export const TEST_USER = {
   email: __ENV.LOAD_TEST_EMAIL || 'loadtest-user@example.com',

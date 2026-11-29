@@ -35,7 +35,7 @@ export const options = {
 
 export const mixedScenarioSuccess = new Rate('mixed_scenario_success');
 
-const BASE_URL = __ENV.BASE_URL || 'http://localhost:3000';
+const BASE_URL = (__ENV.BASE_URL || 'http://localhost:3000') + '/api/v1';
 
 export const TEST_USER = {
   email: __ENV.LOAD_TEST_EMAIL || 'loadtest-user@example.com',

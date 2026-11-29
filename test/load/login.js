@@ -19,7 +19,7 @@ export const options = {
 export const loginSuccessRate = new Rate('login_success_rate');
 export const loginCounter = new Counter('logins');
 
-const BASE_URL = __ENV.BASE_URL || 'http://localhost:3000';
+const BASE_URL = (__ENV.BASE_URL || 'http://localhost:3000') + '/api/v1';
 
 // Shared test user credentials (registered out of band or via setup)
 export const TEST_USER = {

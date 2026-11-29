@@ -21,7 +21,7 @@ export const boardDetailSuccess = new Rate('board_detail_success');
 export const boardListDuration = new Trend('boards_list_duration');
 export const boardDetailDuration = new Trend('board_detail_duration');
 
-const BASE_URL = __ENV.BASE_URL || 'http://localhost:3000';
+const BASE_URL = (__ENV.BASE_URL || 'http://localhost:3000') + '/api/v1';
 
 export const TEST_USER = {
   email: __ENV.LOAD_TEST_EMAIL || 'loadtest-user@example.com',
