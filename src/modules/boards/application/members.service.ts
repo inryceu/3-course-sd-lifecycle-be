@@ -12,7 +12,10 @@ import { AUTH_FACADE, AuthFacade } from '../../auth';
 import { BoardRole } from '../domain/board-role';
 import { BoardMembershipEntity } from '../infrastructure/persistence/board-membership.entity';
 import { BoardEntity } from '../infrastructure/persistence/board.entity';
+import { CardEntity } from '../infrastructure/persistence/card.entity';
 import { BoardAccessService } from './board-access.service';
+import { toBoardSnapshot } from './board-events';
+import { NotificationsService } from './notifications.service';
 
 export interface MemberView {
   boardId: string;
@@ -32,6 +35,7 @@ export class MembersService {
     private readonly access: BoardAccessService,
     @Inject(AUTH_FACADE) private readonly auth: AuthFacade,
     @Inject(EVENT_PUBLISHER) private readonly events: EventPublisher,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async list(userId: string, boardId: string): Promise<MemberView[]> {
@@ -91,6 +95,15 @@ export class MembersService {
       throw error;
     }
 
+    // Tells the invitee (bell + `notification.created` on `user:{id}`) so the board shows up.
+    const board = await this.dataSource.getRepository(BoardEntity).findOneBy({ id: boardId });
+    await this.notifications.notifyUser(targetUser.id, boardId, 'board.invited', {
+      boardId,
+      boardTitle: board?.title ?? '',
+      role: saved.role,
+      invitedBy: actorId,
+    });
+
     return {
       boardId: saved.boardId,
       userId: saved.userId,
@@ -107,14 +120,14 @@ export class MembersService {
     targetUserId: string,
     role: BoardRole,
   ): Promise<MemberView> {
-    await this.access.requireAdmin(actorId, boardId);
-
     return this.dataSource.transaction(async (manager) => {
       await manager
         .createQueryBuilder(BoardEntity, 'b')
         .setLock('pessimistic_write')
         .where('b.id = :boardId', { boardId })
         .getOne();
+      // Checked under the board lock, so an Admin demoted meanwhile cannot finish the change.
+      await this.access.requireAdmin(actorId, boardId, manager);
 
       const membership = await manager.findOne(BoardMembershipEntity, {
         where: { boardId, userId: targetUserId },
@@ -148,14 +161,14 @@ export class MembersService {
   }
 
   async remove(actorId: string, boardId: string, targetUserId: string): Promise<void> {
-    await this.access.requireAdmin(actorId, boardId);
-
-    await this.dataSource.transaction(async (manager) => {
-      await manager
+    const unassigned = await this.dataSource.transaction(async (manager) => {
+      const board = await manager
         .createQueryBuilder(BoardEntity, 'b')
         .setLock('pessimistic_write')
         .where('b.id = :boardId', { boardId })
         .getOne();
+      // Checked under the board lock, so an Admin demoted meanwhile cannot finish the removal.
+      await this.access.requireAdmin(actorId, boardId, manager);
 
       const membership = await manager.findOne(BoardMembershipEntity, {
         where: { boardId, userId: targetUserId },
@@ -174,12 +187,29 @@ export class MembersService {
       }
 
       await manager.remove(membership);
+      // A former member keeps no assignments (and so no deadline reminders) on the board.
+      const { affected } = await manager.update(
+        CardEntity,
+        { boardId, assigneeId: targetUserId },
+        { assigneeId: null, reminderSentAt: null },
+      );
+      return affected && board ? board : null;
     });
 
     // Lets realtime evict the user's sockets from the board room.
     await this.events.publish(
       createEvent('member.removed', { boardId, actorId, payload: { userId: targetUserId } }),
     );
+    if (unassigned) {
+      // Cards lost their assignee: clients refetch the board.
+      await this.events.publish(
+        createEvent('board.updated', {
+          boardId,
+          actorId,
+          payload: { board: toBoardSnapshot(unassigned) },
+        }),
+      );
+    }
   }
 }
 

@@ -274,9 +274,10 @@ describe('Jira sync conflicts (e2e)', () => {
     stranger = await registerUser(app, 'conflict-stranger');
     app
       .get(EventEmitter2)
-      .on('notification.created', (event: DomainEventOf<'notification.created'>) =>
-        notificationEvents.push(event),
-      );
+      .on('notification.created', (event: DomainEventOf<'notification.created'>) => {
+        // Invites of the setup also notify (board.invited); only conflicts matter here.
+        if (event.payload.notification.type === 'jira.conflict') notificationEvents.push(event);
+      });
   });
 
   beforeEach(() => {

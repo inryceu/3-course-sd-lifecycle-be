@@ -514,6 +514,8 @@ paths:
       tags: [cards]
       operationId: moveCard
       summary: Move a card to a column of the same board at a position (Member, Admin)
+      description: |
+        A `columnId` that is not a column of the card's board answers 404, like an unknown id.
       requestBody:
         required: true
         content:
@@ -824,6 +826,9 @@ paths:
       tags: [members]
       operationId: inviteMember
       summary: Invite a registered user by e-mail with a role (Admin)
+      description: |
+        Also stores a `board.invited` notification for the invitee (payload `boardId`,
+        `boardTitle`, `role`, `invitedBy`) and pushes it with `notification.created`.
       requestBody:
         required: true
         content:
@@ -892,6 +897,9 @@ paths:
       tags: [members]
       operationId: removeMember
       summary: Remove a member (Admin)
+      description: |
+        The removed user's card assignments on the board are cleared in the same transaction,
+        so they get no further deadline reminders for it.
       responses:
         '429':
           $ref: '#/components/responses/TooManyRequests'
@@ -1718,6 +1726,10 @@ components:
           minLength: 8
           maxLength: 72
           format: password
+          description: |
+            8 to 72 characters and at most 72 bytes in UTF-8 (bcrypt ignores everything after
+            72 bytes), e.g. at most 36 Cyrillic letters. A longer password answers 400
+            `password must be at most 72 bytes in UTF-8`.
         displayName:
           type: string
           minLength: 1
@@ -2455,7 +2467,8 @@ components:
           type: object
           additionalProperties: true
           description: |
-            Per type. `jira.sync.failed` (a queued Jira move or comment mirror was dead-lettered;
+            Per type. `board.invited` (sent to the invitee) carries `boardId`, `boardTitle`,
+            `role` and `invitedBy` (user id). `jira.sync.failed` (a queued Jira move or comment mirror was dead-lettered;
             sent to the board Admins and to the member who moved the card or wrote the comment,
             also through `notification.created`)
             carries `outboxId`, `boardId`, `cardId`, `jiraIssueKey`, `operation`, `attempts` and

@@ -90,14 +90,16 @@ export class BoardsService {
 
   async update(userId: string, boardId: string, input: UpdateBoardInput): Promise<BoardView> {
     const role = await this.access.requireAdmin(userId, boardId);
-    const board = await this.boards.findOne({ where: { id: boardId } });
-    if (!board) {
+    // Writes only the requested fields, so a concurrent update of other fields is kept.
+    const changes: Partial<Pick<BoardEntity, 'title' | 'description' | 'jiraProjectKey'>> = {};
+    if (input.title !== undefined) changes.title = input.title;
+    if (input.description !== undefined) changes.description = input.description;
+    if (input.jiraProjectKey !== undefined) changes.jiraProjectKey = input.jiraProjectKey;
+    if (Object.keys(changes).length > 0) await this.boards.update({ id: boardId }, changes);
+    const saved = await this.boards.findOne({ where: { id: boardId } });
+    if (!saved) {
       throw new NotFoundException('Board not found');
     }
-    if (input.title !== undefined) board.title = input.title;
-    if (input.description !== undefined) board.description = input.description;
-    if (input.jiraProjectKey !== undefined) board.jiraProjectKey = input.jiraProjectKey;
-    const saved = await this.boards.save(board);
 
     await this.events.publish(
       createEvent('board.updated', {

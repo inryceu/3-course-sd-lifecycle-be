@@ -77,7 +77,10 @@ describe('Deadline reminders and notifications (e2e)', () => {
   };
   const list = (user: TestUser, query = '') =>
     request(server).get(`${PREFIX}/notifications${query}`).set(bearer(user));
-  const items = async (user: TestUser) => ((await list(user).expect(200)).body as PageBody).items;
+  const all = async (user: TestUser) => ((await list(user).expect(200)).body as PageBody).items;
+  // Invites also notify (board.invited); these tests are about reminders.
+  const items = async (user: TestUser) =>
+    (await all(user)).filter((n) => n.type === 'deadline.reminder');
   const markRead = (user: TestUser, id: string) =>
     request(server).post(`${PREFIX}/notifications/${id}/read`).set(bearer(user));
 
@@ -104,7 +107,10 @@ describe('Deadline reminders and notifications (e2e)', () => {
       readAt: null,
       createdAt: expect.stringMatching(/Z$/),
     });
-    const pushed = events.filter((e) => e.payload.recipientId === bob.id);
+    const pushed = events.filter(
+      (e) =>
+        e.payload.recipientId === bob.id && e.payload.notification.type === 'deadline.reminder',
+    );
     expect(pushed).toHaveLength(1);
     expect(pushed[0]).toMatchObject({ boardId: board.id, payload: { notification: mine[0] } });
 
@@ -112,7 +118,12 @@ describe('Deadline reminders and notifications (e2e)', () => {
     await reminders.runOnce();
     await reminders.runOnce(new Date(Date.now() + 60_000));
     expect(await items(bob)).toHaveLength(1);
-    expect(events.filter((e) => e.payload.recipientId === bob.id)).toHaveLength(1);
+    expect(
+      events.filter(
+        (e) =>
+          e.payload.recipientId === bob.id && e.payload.notification.type === 'deadline.reminder',
+      ),
+    ).toHaveLength(1);
   });
 
   it('reminds exactly once when two runs execute concurrently', async () => {
@@ -135,17 +146,20 @@ describe('Deadline reminders and notifications (e2e)', () => {
       .expect(200);
     await reminders.runOnce();
 
-    const all = await items(bob);
-    expect(all).toHaveLength(before.length + 1);
-    expect(all.map((n) => n.createdAt)).toEqual([...all.map((n) => n.createdAt)].sort().reverse());
+    const reminded = await items(bob);
+    expect(reminded).toHaveLength(before.length + 1);
+    expect(reminded.map((n) => n.createdAt)).toEqual(
+      [...reminded.map((n) => n.createdAt)].sort().reverse(),
+    );
 
+    const everything = await all(bob);
     const first = (await list(bob, '?limit=1').expect(200)).body as PageBody;
-    expect(first.items).toEqual([all[0]]);
-    expect(first.nextCursor).toBe(all[0].id);
+    expect(first.items).toEqual([everything[0]]);
+    expect(first.nextCursor).toBe(everything[0].id);
     const second = (await list(bob, `?limit=2&cursor=${first.nextCursor}`).expect(200))
       .body as PageBody;
-    expect(second.items).toEqual(all.slice(1, 3));
-    expect(second.nextCursor).toBeNull();
+    expect(second.items).toEqual(everything.slice(1, 3));
+    expect(second.nextCursor).toBe(everything.length > 3 ? everything[2].id : null);
   });
 
   it('marks a notification read idempotently and keeps it private', async () => {

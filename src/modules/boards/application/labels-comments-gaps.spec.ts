@@ -53,9 +53,25 @@ function labelsSetup(role = BoardRole.MEMBER) {
     save: jest.fn((v: object) => Promise.resolve(v)),
     remove: jest.fn().mockResolvedValue(undefined),
   };
+  // The card_labels row is written by one INSERT ... ON CONFLICT / DELETE through the manager.
+  const execute = jest.fn().mockResolvedValue({ raw: [{ card_id: 'c1' }], affected: 1 });
+  const qb: Record<string, jest.Mock> = { execute };
+  for (const name of [
+    'insert',
+    'into',
+    'values',
+    'orIgnore',
+    'returning',
+    'delete',
+    'from',
+    'where',
+  ]) {
+    qb[name] = jest.fn(() => qb);
+  }
   const cards = {
     findOne: jest.fn().mockResolvedValue(card()),
-    save: jest.fn((v: CardEntity) => Promise.resolve(v)),
+    find: jest.fn().mockResolvedValue([card()]),
+    manager: { createQueryBuilder: jest.fn(() => qb) },
   };
   const boards = { findOneOrFail: jest.fn().mockResolvedValue(board) };
   const publish = jest.fn().mockResolvedValue(undefined);
@@ -66,7 +82,7 @@ function labelsSetup(role = BoardRole.MEMBER) {
     access(role),
     { publish } as unknown as EventPublisher,
   );
-  return { service, labels, cards, publish };
+  return { service, labels, cards, publish, qb, execute };
 }
 
 describe('LabelsService gaps', () => {
@@ -91,7 +107,7 @@ describe('LabelsService gaps', () => {
   });
 
   it('refuses a Viewer on every write and does not save', async () => {
-    const { service, labels, cards, publish } = labelsSetup(BoardRole.VIEWER);
+    const { service, labels, execute, publish } = labelsSetup(BoardRole.VIEWER);
     await expect(service.create('u1', 'b1', 'x')).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.update('u1', 'l1', 'x')).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.delete('u1', 'l1')).rejects.toBeInstanceOf(ForbiddenException);
@@ -101,7 +117,7 @@ describe('LabelsService gaps', () => {
     );
     expect(labels.save).not.toHaveBeenCalled();
     expect(labels.remove).not.toHaveBeenCalled();
-    expect(cards.save).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
   });
 
@@ -144,22 +160,48 @@ describe('LabelsService gaps', () => {
 
   it('attaching an already attached label and detaching an absent one change and announce nothing', async () => {
     const attached = labelsSetup();
-    attached.cards.findOne.mockResolvedValue(card([{ id: 'l1' }]));
+    // ON CONFLICT DO NOTHING returns no row when the link already exists.
+    attached.execute.mockResolvedValue({ raw: [], affected: 0 });
+    attached.cards.find.mockResolvedValue([card([{ id: 'l1' }])]);
     const view = await attached.service.attachToCard('u1', 'c1', 'l1');
     expect(view.labelIds).toEqual(['l1']);
-    expect(attached.cards.save).not.toHaveBeenCalled();
+    expect(attached.qb.orIgnore).toHaveBeenCalled();
     expect(attached.publish).not.toHaveBeenCalled();
 
     const absent = labelsSetup();
-    await absent.service.detachFromCard('u1', 'c1', 'l1');
-    expect(absent.cards.save).not.toHaveBeenCalled();
+    absent.execute.mockResolvedValue({ raw: [], affected: 0 });
+    const current = await absent.service.detachFromCard('u1', 'c1', 'l1');
+    expect(current.labelIds).toEqual([]);
+    expect(absent.qb.delete).toHaveBeenCalled();
     expect(absent.publish).not.toHaveBeenCalled();
   });
 
-  it('detaching an attached label saves the card without it and announces card.updated', async () => {
+  it('attaching a new label inserts the one link row and announces card.updated', async () => {
+    const { service, qb, cards, publish } = labelsSetup();
+    cards.find.mockResolvedValue([card([{ id: 'l1' }])]);
+    const view = await service.attachToCard('u1', 'c1', 'l1');
+    expect(qb.into).toHaveBeenCalledWith('card_labels', ['card_id', 'label_id']);
+    expect(qb.values).toHaveBeenCalledWith({ card_id: 'c1', label_id: 'l1' });
+    expect(view.labelIds).toEqual(['l1']);
+    expect(publish.mock.calls[0][0]).toMatchObject({ type: 'card.updated', boardId: 'b1' });
+  });
+
+  it('answers 404 when the card vanishes between the write and the re-read', async () => {
     const { service, cards, publish } = labelsSetup();
-    cards.findOne.mockResolvedValue(card([{ id: 'l1' }, { id: 'l2' }]));
+    cards.find.mockResolvedValue([]);
+    await expect(service.attachToCard('u1', 'c1', 'l1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('detaching an attached label deletes its link row and announces card.updated', async () => {
+    const { service, qb, cards, publish } = labelsSetup();
+    cards.find.mockResolvedValue([card([{ id: 'l2' }])]);
     const view = await service.detachFromCard('u1', 'c1', 'l1');
+    expect(qb.from).toHaveBeenCalledWith('card_labels');
+    expect(qb.where).toHaveBeenCalledWith('card_id = :cardId AND label_id = :labelId', {
+      cardId: 'c1',
+      labelId: 'l1',
+    });
     expect(view.labelIds).toEqual(['l2']);
     expect(publish.mock.calls[0][0]).toMatchObject({ type: 'card.updated' });
   });

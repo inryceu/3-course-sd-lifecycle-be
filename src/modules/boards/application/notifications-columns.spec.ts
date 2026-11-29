@@ -181,6 +181,7 @@ describe('ColumnsService', () => {
       }),
       find: jest.fn().mockResolvedValue([]),
       save: jest.fn((v: object) => Promise.resolve(v)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     const requireAdmin = jest.fn().mockResolvedValue(BoardRole.ADMIN);
     const access = {
@@ -237,11 +238,9 @@ describe('ColumnsService', () => {
   it('update changes only the sent fields', async () => {
     const { service, columns } = setup();
     await service.update('u1', 'col', { type: ColumnType.DONE });
-    expect(columns.save).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'T', type: ColumnType.DONE }),
-    );
+    expect(columns.update).toHaveBeenCalledWith({ id: 'col' }, { type: ColumnType.DONE });
     await service.update('u1', 'col', { title: 'Renamed' });
-    expect(columns.save).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Renamed' }));
+    expect(columns.update).toHaveBeenLastCalledWith({ id: 'col' }, { title: 'Renamed' });
   });
 
   it('answers 404 for an unknown column and requires an Admin for every change', async () => {
@@ -318,7 +317,7 @@ describe('BoardsService gaps', () => {
   function setup(role = BoardRole.ADMIN) {
     const boards = {
       findOne: jest.fn().mockResolvedValue({ ...board, columns: [] }),
-      save: jest.fn((v: object) => Promise.resolve(v)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       delete: jest.fn().mockResolvedValue(undefined),
     };
     const memberships = { find: jest.fn().mockResolvedValue([]) };
@@ -364,21 +363,19 @@ describe('BoardsService gaps', () => {
 
   it('update changes only the sent fields (null clears), announces board.updated, 404 for a missing board', async () => {
     const { service, boards, publish } = setup();
-    boards.findOne.mockResolvedValue({
-      ...board,
-      title: 'Old',
-      description: 'd',
-      jiraProjectKey: 'KAN',
-    });
     await service.update('u1', 'b1', { description: null });
-    expect(boards.save).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Old', description: null, jiraProjectKey: 'KAN' }),
-    );
+    expect(boards.update).toHaveBeenCalledWith({ id: 'b1' }, { description: null });
     await service.update('u1', 'b1', { title: 'New', jiraProjectKey: null });
-    expect(boards.save).toHaveBeenLastCalledWith(
-      expect.objectContaining({ title: 'New', jiraProjectKey: null }),
+    expect(boards.update).toHaveBeenLastCalledWith(
+      { id: 'b1' },
+      { title: 'New', jiraProjectKey: null },
     );
     expect(publish).toHaveBeenCalledTimes(2);
+
+    // Nothing sent: no write at all, the row is only re-read.
+    boards.update.mockClear();
+    await service.update('u1', 'b1', {});
+    expect(boards.update).not.toHaveBeenCalled();
 
     boards.findOne.mockResolvedValue(null);
     await expect(service.update('u1', 'b1', {})).rejects.toBeInstanceOf(NotFoundException);
