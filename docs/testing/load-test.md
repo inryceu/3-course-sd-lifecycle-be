@@ -45,7 +45,7 @@ RATE_LIMIT_PER_MINUTE=100000 RATE_LIMIT_LOGIN=10000 RATE_LIMIT_REGISTER=1000 pnp
 
 `RATE_LIMIT_REGISTER` must be at least `USERS` (seeding registers that many accounts), `RATE_LIMIT_LOGIN` at least the number of logins in the run. Do not commit raised values to `.env.dev`; production defaults stay as they are. The scripts fail the run on any 429.
 
-**One client or 500 clients.** At 500 VUs `mixed.js` sends about 300 requests/s (18 000/min) and about 25 logins/s, so through nginx every VU shares one rate-limit key and even raised limits (for example the team stack's 10 000/min and 1 000 logins per 5 min) answer 429 within a minute. Real users come from different addresses. `SPREAD_CLIENTS=1` makes each VU send `X-Forwarded-For: 10.0.<x>.<y>` derived from the VU number; the backend (with `TRUST_PROXY=1`) then counts every VU as its own client, exactly as for 500 browsers behind nginx. It only works when k6 talks to the backend directly (one trusted hop): nginx appends its own peer address and keeps one key. So a spread run bypasses nginx; the WebSocket soak, which makes few HTTP requests, still goes through nginx.
+**One client or 500 clients.** At 500 VUs `mixed.js` sends about 300 requests/s (18 000/min) and about 25 logins/s, so through nginx every VU shares one rate-limit key and even raised limits (for example the team stack's 10 000/min and 1 000 logins per 5 min) answer 429 within a minute. Real users come from different addresses. `SPREAD_CLIENTS=1` makes each VU send `X-Forwarded-For: 10.0.<x>.<y>` derived from the VU number; the backend (with `TRUST_PROXY=1`) then counts every VU as its own client, exactly as for 500 browsers behind nginx. It only works when k6 talks to the backend directly (one trusted hop): nginx appends its own peer address and keeps one key. So a spread run bypasses nginx, and its REST latencies leave out the nginx hop (a proxy hop on the same host; not measured separately). The WebSocket soak, which makes few HTTP requests, still goes through nginx.
 
 ## How to run
 
@@ -96,13 +96,13 @@ Environment: Windows 11, Intel Core i5-13500H (12 cores / 16 threads), 16 GB RAM
 
 ## Full-run results (29 Nov, T-61 / KAN-72)
 
-Environment: the smoke machine above (Windows 11, i5-13500H 16 threads, 16 GB RAM; Docker Desktop with 16 CPUs and 12.7 GB), the team's running `boardsync-full` stack built from `dev` `1d3dc68` (backend on Node 22.23, one process; PostgreSQL 16; nginx), `BCRYPT_ROUNDS=10`, stack rate limits 10 000/min, login 1 000 and register 1 000 per 5 min. k6 v2.4.0 (`grafana/k6`) in a container on the stack's Docker network `boardsync-full-network`; default `USERS=20`, `CARDS=10`. During runs 1-3 nothing else ran a load (other containers idle in `docker stats`); during run 4 another developer's test database (`rv5561-pg`) was active on the same host, see below. The laptop stayed responsive throughout.
+Environment: the smoke machine above (Windows 11, i5-13500H 16 threads, 16 GB RAM; Docker Desktop with 16 CPUs and 12.7 GB), the team's running `boardsync-full` stack built from `dev` `1d3dc68` (backend on Node 22.23, one process; PostgreSQL 16; nginx), `BCRYPT_ROUNDS=10`, stack rate limits 10 000/min, login 1 000 and register 1 000 per 5 min. k6 v2.4.0 (`grafana/k6`) in a container on the stack's Docker network `boardsync-full-network`; default `USERS=20`, `CARDS=10`. During runs 1-3 nothing else ran a load (other containers idle in `docker stats`); during run 4 the host was shared with other activity (another test database container, `rv5561-pg`, peaked at 28 % CPU; other host processes were not sampled), see below. The laptop stayed responsive throughout.
 
 | # | Date (UTC) | Script | Target | Load | typical p95 | login p95 | failed % / 429 | Thresholds |
 |---|---|---|---|---|---|---|---|---|
 | 1 | 29 Nov 18:27 | `mixed.js` | backend direct, `SPREAD_CLIENTS=1` | **500 VUs**, 1 min ramp, 3 min hold (the default profile) | **465 ms** | 242 ms | 0 % / 0 | **fail** (typical p95 > 300 ms); all others pass |
 | 2 | 29 Nov 18:31 | `websockets.js` | through nginx | **500 sockets**, 1 min ramp, **5 min hold**, 1 mover | n/a (mover p95 66 ms) | n/a | 0 % / 0 | pass |
-| 3 | 29 Nov 18:38 | `mixed.js` | backend direct, `SPREAD_CLIENTS=1` | 250 VUs, 30 s ramp, 3 min hold | 50 ms | 105 ms | 0 % / 0 | pass |
+| 3 | 29 Nov 18:37 | `mixed.js` | backend direct, `SPREAD_CLIENTS=1` | 250 VUs, 30 s ramp, 3 min hold | 50 ms | 105 ms | 0 % / 0 | pass |
 | 4 | 29 Nov 18:46 | `mixed.js` + per-endpoint thresholds (wrapper, not committed) | backend direct, `SPREAD_CLIENTS=1` | 500 VUs, 1 min ramp, 3 min hold | 2.38 s | 1.20 s | 0 % / 0 | fail (typical and login p95); host shared with another test run |
 
 `mixed.js`, 500 VUs (run 1), in detail:
@@ -112,9 +112,9 @@ Environment: the smoke machine above (Windows 11, i5-13500H 16 threads, 16 GB RA
 | requests / iterations | 77 871 requests (297 req/s), 48 439 iterations; 77 571 checks, 100 % passed |
 | typical (list, detail, move) | avg 163 ms, median 126 ms, p90 362 ms, p95 465 ms, max 1.12 s; 72 757 requests, 0 failed |
 | login | avg 134 ms, median 125 ms, p95 242 ms, max 414 ms |
-| `docker stats` peak | backend 286 % CPU, 326 MiB; PostgreSQL 124 % CPU, 74 MiB; k6 54 % CPU |
+| `docker stats` peak | backend 286 % CPU, 330 MiB; PostgreSQL 124 % CPU, 76 MiB; k6 54 % CPU |
 
-Run 4 repeated run 1 with a wrapper that only adds a display threshold per endpoint name, so k6 prints p95 per endpoint (`--summary-export` only keeps tagged metrics that have a threshold). Another test database container was busy on the host during it, so its absolute numbers are worse than run 1 and are not used for the conclusion; the order of the endpoints is the useful part:
+Run 4 repeated run 1 with a wrapper that only adds a display threshold per endpoint name, so k6 prints p95 per endpoint (`--summary-export` only keeps tagged metrics that have a threshold). The host was shared with other, unmeasured, activity during it, so its absolute numbers are worse than run 1 and are not used for the conclusion; the order of the endpoints is the useful part:
 
 | Endpoint (run 4, 500 VUs) | median | p95 | max |
 |---|---|---|---|
@@ -127,9 +127,9 @@ Run 4 repeated run 1 with a wrapper that only adds a display threshold per endpo
 
 At 250 VUs the same mix gave 174 req/s with typical p95 50 ms (median 10 ms). Between 250 and 500 VUs the latency rises steeply while errors stay at zero: requests queue in the single Node process (its CPU use is the highest of all containers), they are not rejected. The knee lies between the two measured levels; it was not narrowed further. Runs 1 and 4 also show how unstable the latency is at 500 VUs on a shared laptop (typical p95 465 ms vs 2.38 s): the system is saturated there.
 
-`websockets.js`, 500 sockets: 500 / 500 connected and joined (100 %), connect time p95 11 ms (max 34 ms), held 5 min each, 5 501 pings answered, 0 unexpected closes, 3 836 room events delivered; backend peak 50 % CPU, 163 MiB.
+`websockets.js`, 500 sockets: 500 / 500 connected and joined (100 %), connect time p95 11 ms (max 34 ms), held 5 min each, 5 501 pings answered, 0 unexpected closes, 3 836 room events delivered; backend peak 50 % CPU, 189 MiB.
 
-Conclusion for the requirements (on this machine): **NFR-SCA-1** (500 concurrent users) is met for availability and correctness: 500 VUs and 500 held sockets with 0 errors, 0 dropped connections. **NFR-PERF-2** (typical p95 at most 300 ms) is met up to 250 VUs (p95 50 ms) and **not met at 500 VUs** (p95 465 ms in the clean run, 2.38 s with a shared host). The bottleneck candidates below say where to look: the single Node process and the board-row lock on moves; a dedicated server, a second backend instance (needs the Redis adapter for realtime) or a separate load generator are the next steps.
+Conclusion for the requirements (on this machine): **NFR-SCA-1** (500 concurrent users) is **partly met**: 500 VUs and 500 held sockets ran with 0 errors and 0 dropped connections, but the system is saturated at that load (latency target missed, see below) and the REST mix and the socket soak were run separately, not together. **NFR-PERF-2** (typical p95 at most 300 ms) is met up to 250 VUs (p95 50 ms) and **not met at 500 VUs** (p95 465 ms in the clean run, 2.38 s with a shared host). The bottleneck candidates below say where to look: the single Node process and the board-row lock on moves; a dedicated server, a second backend instance (needs the Redis adapter for realtime) or a separate load generator are the next steps.
 
 Raw summaries were exported with `--summary-export` outside the repository (they contain nothing secret here, but the rule above stands).
 

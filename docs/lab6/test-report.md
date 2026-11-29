@@ -119,7 +119,7 @@ After KAN-69 (branch, CI green on PRs #116/#117): backend 793 unit tests, lines 
 
 ## 3. Defects found
 
-Source of truth: the frontend [defect log](https://github.com/inryceu/3-course-sd-lifecycle-fe/blob/main/docs/testing/defect-log.md) (KAN-70), extended by KAN-71 (OPS-1, OPS-2, TC-4 closed; [branch](https://github.com/inryceu/3-course-sd-lifecycle-fe/blob/KAN-71/docs/testing/defect-log.md)) and KAN-69 (JS-1..JS-11; [branch](https://github.com/inryceu/3-course-sd-lifecycle-fe/blob/KAN-69/docs/testing/defect-log.md)). This report adds two findings from the load run (LT-1, LT-2). Severity scale: Highest (feature or service does not work), High (wrong or unsafe behaviour on a main path), Medium (degraded behaviour, accessibility, AC detail), Low (cosmetic, test-only gap).
+Source of truth: the frontend [defect log](https://github.com/inryceu/3-course-sd-lifecycle-fe/blob/main/docs/testing/defect-log.md) (KAN-70), extended by KAN-71 (OPS-1, OPS-2, TC-4 closed; [branch](https://github.com/inryceu/3-course-sd-lifecycle-fe/blob/main/docs/testing/defect-log.md)) and KAN-69 (JS-1..JS-11; [branch](https://github.com/inryceu/3-course-sd-lifecycle-fe/blob/main/docs/testing/defect-log.md)). This report adds two findings from the load run (LT-1, LT-2). Severity scale: Highest (feature or service does not work), High (wrong or unsafe behaviour on a main path), Medium (degraded behaviour, accessibility, AC detail), Low (cosmetic, test-only gap).
 
 ### 3.1 Summary
 
@@ -163,8 +163,8 @@ No Highest or High defect is open: the two Highest (RV-1, RV-22) and five High d
 
 | ID | Severity | Area | Finding | Impact | Decision |
 |---|---|---|---|---|---|
-| LT-1 | Medium | BE performance | At 500 concurrent VUs typical p95 is 465 ms (clean run) against the 300 ms target; at 250 VUs it is 50 ms. No request failed. The single Node process saturates (peak 286-311 % container CPU); card move is the slowest endpoint (board-row lock), then board detail. | NFR-PERF-2 not met at the 500-user target on the test laptop; responses slow down but nothing is lost | Fix later: profile move and board detail per endpoint, then scale out (second backend instance needs the Redis adapter, recommendations W1/W5/W10 in [recommendations.md](https://github.com/inryceu/3-course-sd-lifecycle-be/blob/KAN-73/docs/lab6/recommendations.md)); repeat the run on a dedicated server. PM to raise the ticket. |
-| LT-2 | Low | Ops / security | In `docker-compose.full.yml` the backend port is published on `127.0.0.1` with `TRUST_PROXY=1`, so a process on the host that calls it directly can choose its rate-limit key with `X-Forwarded-For` (this is what `SPREAD_CLIENTS` uses). Through nginx the key cannot be spoofed (checked: nginx appends its peer address). | local only; the production profile publishes no backend port | Accepted: needed for local debugging; do not publish the backend port in any internet-facing setup. |
+| LT-1 | Medium | BE performance | At 500 concurrent VUs typical p95 is 465 ms (clean run) against the 300 ms target; at 250 VUs it is 50 ms. No request failed. Backend container CPU peaked at 286-311 %; in the repeat run card move was the slowest endpoint, then board detail. Likely causes (single Node process, board-row lock on moves, unbounded board-detail query) are hypotheses from reading the code, not profiled. | NFR-PERF-2 not met at the 500-user target on the test laptop; responses slow down but nothing is lost | Fix later: profile move and board detail per endpoint to confirm the cause, then scale out (second backend instance needs the Redis adapter, recommendations W1/W5/W10 in [recommendations.md](https://github.com/inryceu/3-course-sd-lifecycle-be/blob/main/docs/lab6/recommendations.md)); repeat the run on a dedicated server. PM to raise the ticket. |
+| LT-2 | Low | Ops / security | In `docker-compose.full.yml` the backend port is published on `127.0.0.1` with `TRUST_PROXY=1`, so a process on the host that calls it directly can choose its rate-limit key with `X-Forwarded-For` (this is what `SPREAD_CLIENTS` uses). Through the web nginx of that stack the key cannot be spoofed (checked: it appends its peer address and the backend takes the last entry). | local only; the production profile publishes no backend port and its nginx overwrites `X-Forwarded-For` with the peer address (`nginx/snippets/proxy.conf`) | Accepted: needed for local debugging; do not publish the backend port in any internet-facing setup. |
 
 ## 4. NFR measurements and conformance
 
@@ -173,22 +173,22 @@ No Highest or High defect is open: the two Highest (RV-1, RV-22) and five High d
 | NFR | Target | Measured | Where | Conformance |
 |---|---|---|---|---|
 | NFR-PERF-1 page load | board with 100 cards in at most 2 s | 381-451 ms in Chromium, Firefox, Edge (KAN-54 run); 210-417 ms in 5 Chromium runs; CI passes the 2000 ms budget in all three browsers with `retries: 0` | `e2e/performance.spec.ts`, frontend README "Performance and compatibility" | **Met** |
-| NFR-PERF-2 API latency | typical request p95 at most 300 ms | smoke 10 VUs: 31 ms; **250 VUs: 50 ms; 500 VUs: 465 ms** (second run on a shared host: 2.38 s); Newman on CI: average 13 ms | section 4.2 | **Met up to 250 concurrent users, not met at 500** on the test laptop (LT-1) |
-| NFR-PERF-3 sync time | Board and Jira propagation at most 5 s | board to Jira stub: median 186 ms, max 218 ms; Jira webhook to DB: median 90 ms, max 103 ms; webhook to socket: median 61 ms, max 79 ms; move seen in another browser: 87 ms (Chromium), 297 ms (Firefox); demo rehearsal 53 ms | [latency report](../testing/jira-sync-latency-report.md), component test `latency` | **Met against the stub**; real Jira latency not measured (JS-3) |
-| NFR-SCA-1 load | up to 500 concurrent users | **500 VUs** for 3 min: 77 871 requests, 0 failed, 0 rate-limited, 100 % checks; **500 WebSocket connections held 5 min**: 100 % connected and joined, 0 unexpected closes, 5 501 heartbeats answered, 3 836 room events delivered | section 4.2 | **Met for capacity and correctness** (no errors, no dropped sockets); latency at that level see NFR-PERF-2 |
+| NFR-PERF-2 API latency | typical request p95 at most 300 ms | smoke 10 VUs: 31 ms; **250 VUs: 50 ms; 500 VUs: 465 ms** (repeat run, host shared with other activity: 2.38 s); Newman on CI: average 13 ms | section 4.2 | **Met up to 250 concurrent users, not met at 500** on the test laptop (LT-1); REST latency measured without the nginx hop |
+| NFR-PERF-3 sync time | Board and Jira propagation at most 5 s | board to Jira stub: median 186 ms, max 218 ms; Jira webhook to DB: median 90 ms, max 103 ms; webhook to socket: median 61 ms, max 79 ms; move seen in another browser: 87 ms (Chromium), 297 ms (Firefox); demo rehearsal 53 ms | [latency report](../testing/jira-sync-latency-report.md), component test `latency`; demo rehearsal: [demo runbook](https://github.com/inryceu/3-course-sd-lifecycle-be/blob/main/docs/runbooks/demo.md) | **Met against the stub**; real Jira latency not measured (JS-3) |
+| NFR-SCA-1 load | up to 500 concurrent users | **500 VUs** for 3 min: 77 871 requests, 0 failed, 0 rate-limited, 100 % checks; **500 WebSocket connections held 5 min**: 100 % connected and joined, 0 unexpected closes, 5 501 heartbeats answered, 3 836 room events delivered | section 4.2 | **Partial**: capacity and correctness held (no errors, no dropped sockets), but the latency target is missed at that load (NFR-PERF-2), and REST and sockets were run separately, not together |
 | NFR-REL-1 availability | 99.5 % per month | `/health/ready` polled every 3 s for 10 min: 187/187 OK | FR/NFR validation (KAN-68) section 4 | Partial: no month observed, no monitoring |
 | NFR-REL-2 Jira outage | changes queued, resynced within 1 min | 100 moves queued through a 5 min outage, drained within 60 s; comments through the outbox since KAN-69 | `jira-outbox-outage.e2e-spec.ts`, component `outage-http` | Met for status moves; met for comments once KAN-69 is merged |
 | NFR-SEC-1..4 | JWT at most 1 h, tokens AES-256-GCM, TLS 1.2+, bcrypt cost at least 10 | `exp - iat = 3600`; 19 cipher unit tests; TLS 1.0/1.1 refused, 1.2/1.3 accepted; hash `$2b$10$` | FR/NFR validation section 3, [tls-verification.md](../tls-verification.md) | Met (TLS on the 24 Nov record, self-signed) |
-| NFR-MNT-1 backup | daily automated backup | backup 0.8 s; restore drill back in service in 31 s, all rows restored | [db-restore runbook drill log](https://github.com/inryceu/3-course-sd-lifecycle-be/blob/KAN-71/docs/runbooks/db-restore.md) (KAN-71) | Met (configured and drilled; no 03:00 cycle observed) |
+| NFR-MNT-1 backup | daily automated backup | backup 0.8 s; restore drill back in service in 31 s, all rows restored | [db-restore runbook drill log](https://github.com/inryceu/3-course-sd-lifecycle-be/blob/main/docs/runbooks/db-restore.md) (KAN-71) | Met (configured and drilled; no 03:00 cycle observed) |
 | NFR-UI-1 / NFR-COMP-1 | from 1280 px; latest two versions of Chrome, Firefox, Edge | no overflow at 1280 x 720; current stable of all three browsers in CI | Playwright | UI-1 met; COMP-1 partial (previous release not run, accepted deviation) |
 
-The status of each requirement with its evidence is kept in the [FR/NFR validation](https://github.com/inryceu/3-course-sd-lifecycle-fe/blob/KAN-68/docs/testing/fr-nfr-validation.md) and the frontend README traceability table (KAN-68); the NFR-PERF-2 and NFR-SCA-1 rows there are updated with the numbers below.
+The status of each requirement with its evidence is kept in the [FR/NFR validation](https://github.com/inryceu/3-course-sd-lifecycle-fe/blob/main/docs/testing/fr-nfr-validation.md) and the frontend README traceability table (KAN-68); the NFR-PERF-2 and NFR-SCA-1 rows there are updated with the numbers below.
 
 ### 4.2 Load test (full run, 29 Nov)
 
 Scripts, thresholds and every run in detail: [load-test.md](../testing/load-test.md). k6 ran in a container on the stack's Docker network; the default profile of the scripts (ramp 1 min to 500 VUs, hold 3 min, 15 s down; 20 seeded accounts with 10 cards each; 1-3 s think time; mix 10 % login, 60 % load board, 30 % move card).
 
-The REST runs went straight to the backend with `SPREAD_CLIENTS=1` (each VU its own rate-limit client, as 500 real browsers would be). Through nginx all VUs share one client key, and at about 300 requests/s and 25 logins/s even the raised limits of the team stack would answer 429 within a minute, which would measure the limiter, not the application. The WebSocket soak, which makes few HTTP requests, went through nginx.
+The REST runs went straight to the backend with `SPREAD_CLIENTS=1` (each VU its own rate-limit client, as 500 real browsers would be). Through nginx all VUs share one client key, and at about 300 requests/s and 25 logins/s even the raised limits of the team stack would answer 429 within a minute, which would measure the limiter, not the application. The price is that these REST latencies leave out the nginx hop. The WebSocket soak, which makes few HTTP requests, went through nginx.
 
 | Run | Load | Requests | typical p50 / p95 | login p95 | Failed / 429 | Backend peak CPU |
 |---|---|---|---|---|---|---|
@@ -199,9 +199,10 @@ The REST runs went straight to the backend with `SPREAD_CLIENTS=1` (each VU its 
 
 Conclusions:
 
-- The system holds 500 concurrent users and 500 open sockets without an error, a 429 or a dropped connection: NFR-SCA-1 is met for capacity.
+- The system holds 500 concurrent users and 500 open sockets without an error, a 429 or a dropped connection: capacity and correctness hold. NFR-SCA-1 is nevertheless only **Partial**: at 500 VUs the system is saturated (p95 above the target, 465 ms to 2.38 s in two runs), and the REST mix and the socket soak were two separate runs, so 500 users that browse and hold a socket at once were not measured.
 - Latency stays far inside the target up to 250 users (p95 50 ms) and exceeds it at 500 (p95 465 ms at best): NFR-PERF-2 holds to about half the target load on this laptop. The stack and the load generator share one machine, so a dedicated server would do better, but that has not been measured.
-- The limiting resource is the single backend process (CPU); card move (board-row lock with 25 VUs per board) and board detail (one unbounded graph query) are the slowest endpoints. Next steps are listed with LT-1.
+- Backend CPU is the highest of all containers, so the single Node process is the likely limit; card move (possibly the board-row lock, 25 VUs per board) and board detail (one unbounded graph query) were the slowest endpoints in the repeat run. These causes are hypotheses until profiled. Next steps are listed with LT-1.
+- REST latencies exclude the nginx hop (the spread runs go straight to the backend), so a run through nginx would add its small proxy overhead.
 
 ## 5. Links to the test repositories and folders
 
@@ -220,6 +221,6 @@ Conclusions:
 ## 6. Limits of this report
 
 - Jira was never called for real; every Jira figure comes from a stub (JS-3, JS-11 are the open items).
-- All measurements were made on one laptop with the stack and the load generator together; they are a lower bound, not production capacity. The second 500-VU run overlapped another test run on the same host and is reported only for its per-endpoint ordering.
+- All measurements were made on one laptop with the stack and the load generator together; they are a lower bound, not production capacity. The second 500-VU run shared the host with other, unmeasured, activity and is reported only for its per-endpoint ordering.
 - Availability (NFR-REL-1) was observed for 10 minutes, not a month.
-- Links to files that are still in review (KAN-68, KAN-69, KAN-71, KAN-73) point to their branches and become `main` links when those pull requests are merged.
+- Links to files that are still in review (KAN-68, KAN-69, KAN-71, KAN-73) are `main` links: they resolve once those pull requests are merged, which happens in the same release as this report.
