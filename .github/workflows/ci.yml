@@ -219,9 +219,13 @@ jobs:
           context: .
           target: production
           push: false
+          load: true
           tags: boardsync-backend:ci
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
+
+      - name: Production image ships no devDependencies
+        run: docker run --rm boardsync-backend:ci sh -c '! test -e node_modules/typescript && ! test -e node_modules/jest'
 
       # Init scripts run only on an empty data volume, so a broken one stays hidden on existing
       # volumes. Both composes' Postgres must become healthy from scratch.

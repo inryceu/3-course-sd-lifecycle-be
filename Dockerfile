@@ -3,7 +3,7 @@
 # =============================================================================
 # Stage 1: Base image with pnpm and dependencies
 # Stage 2: Development (with hot reload support)
-# Stage 3: Builder (compile TypeScript)
+# Stage 3: Builder (compile TypeScript); prod-deps installs runtime dependencies only
 # Stage 4: Production runner (minimal, non-root)
 # =============================================================================
 
@@ -35,6 +35,13 @@ FROM base AS deps
 
 # Install ALL dependencies (including devDependencies for build)
 RUN pnpm install --frozen-lockfile --prod=false
+
+# -----------------------------------------------------------------------------
+# PROD-DEPS STAGE - Runtime dependencies only (what the production image ships)
+# -----------------------------------------------------------------------------
+FROM base AS prod-deps
+
+RUN pnpm install --frozen-lockfile --prod
 
 # -----------------------------------------------------------------------------
 # BUILDER STAGE - Compile TypeScript
@@ -83,8 +90,8 @@ WORKDIR /app
 RUN addgroup -g 1001 -S nodejs && \
     adduser -S nestjs -u 1001 -G nodejs
 
-# Copy only production dependencies from builder
-COPY --from=builder --chown=nestjs:nodejs /app/node_modules ./node_modules
+# Production dependencies only (no TypeScript, Jest, ESLint, Newman...)
+COPY --from=prod-deps --chown=nestjs:nodejs /app/node_modules ./node_modules
 COPY --from=builder --chown=nestjs:nodejs /app/dist ./dist
 COPY --from=builder --chown=nestjs:nodejs /app/package.json ./package.json
 
@@ -96,7 +103,7 @@ EXPOSE 3000
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:3000/api/v1/health/ready || exit 1
+    CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/v1/health/ready || exit 1
 
 # Start production server
 CMD ["node", "dist/main.js"]
