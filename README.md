@@ -38,13 +38,13 @@ src/
 
 ## Modules
 
-| Module | Responsibility | Status |
-| --- | --- | --- |
-| `auth` | Registration, login, JWT (≤ 1 h), global guard, `AUTH_FACADE` | ✅ Implemented (FR-01) |
-| `boards` | Boards, columns (ordering, min 3), cards, board roles, `BOARDS_FACADE` | ✅ Core implemented (FR-03, FR-04); ✅ Members and roles (FR-10); ✅ Labels and comments (FR-08, FR-09); ✅ Deadline reminders and notifications (T-32) |
-| `jira-sync` | OAuth 2.0 (3LO) connect flow, AES-256-GCM token vault, Jira gateway client, issue import | ✅ Connect/status/disconnect (FR-02); ✅ Token vault; ✅ Gateway client (T-23); ✅ Import, status mappings and project picker (FR-05); ✅ Board → Jira status sync (FR-06); ✅ Jira → board webhooks (FR-12) |
-| `realtime` | Socket.IO namespace `/realtime`, board rooms, event delivery | ✅ Transport (FR-11) |
-| `health` | `GET /api/v1/health` (database readiness), `GET /api/v1/health/alive` (liveness, process only), `GET /api/v1/health/ready` (readiness, database) — public, not rate limited | ✅ Implemented |
+| Module      | Responsibility                                                                                                                                                              | Status                                                                                                                                                                                                       |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth`      | Registration, login, JWT (≤ 1 h), global guard, `AUTH_FACADE`                                                                                                               | ✅ Implemented (FR-01)                                                                                                                                                                                       |
+| `boards`    | Boards, columns (ordering, min 3), cards, board roles, `BOARDS_FACADE`                                                                                                      | ✅ Core implemented (FR-03, FR-04); ✅ Members and roles (FR-10); ✅ Labels and comments (FR-08, FR-09); ✅ Deadline reminders and notifications (T-32)                                                      |
+| `jira-sync` | OAuth 2.0 (3LO) connect flow, AES-256-GCM token vault, Jira gateway client, issue import                                                                                    | ✅ Connect/status/disconnect (FR-02); ✅ Token vault; ✅ Gateway client (T-23); ✅ Import, status mappings and project picker (FR-05); ✅ Board → Jira status sync (FR-06); ✅ Jira → board webhooks (FR-12) |
+| `realtime`  | Socket.IO namespace `/realtime`, board rooms, event delivery                                                                                                                | ✅ Transport (FR-11)                                                                                                                                                                                         |
+| `health`    | `GET /api/v1/health` (database readiness), `GET /api/v1/health/alive` (liveness, process only), `GET /api/v1/health/ready` (readiness, database) — public, not rate limited | ✅ Implemented                                                                                                                                                                                               |
 
 Cross-module rules (public API only, no entity/repository sharing, no cycles) are enforced by `pnpm lint`.
 
@@ -76,17 +76,17 @@ pnpm start:dev          # http://localhost:3000/api/v1  (Swagger UI: /api/v1/doc
 
 Useful commands:
 
-| Command | What it does |
-| --- | --- |
-| `pnpm lint` / `pnpm lint:fix` | ESLint + Prettier + module boundary rules (`lint` never rewrites files) |
-| `pnpm typecheck` | `tsc --noEmit` |
-| `pnpm test` / `pnpm test:cov` | unit tests |
-| `pnpm test:e2e` | integration tests against a real PostgreSQL (see below) |
-| `pnpm build` | compile to `dist/` |
-| `pnpm migration:generate src/database/migrations/<Name>` | generate a migration from entity changes |
-| `pnpm migration:run` / `migration:revert` | apply / revert migrations (ts-node) |
-| `pnpm migration:run:prod` | apply migrations from the compiled build (`node dist/database/migrate.js`) |
-| `pnpm api:validate` | validate `docs/api/openapi.yaml` |
+| Command                                                  | What it does                                                               |
+| -------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `pnpm lint` / `pnpm lint:fix`                            | ESLint + Prettier + module boundary rules (`lint` never rewrites files)    |
+| `pnpm typecheck`                                         | `tsc --noEmit`                                                             |
+| `pnpm test` / `pnpm test:cov`                            | unit tests                                                                 |
+| `pnpm test:e2e`                                          | integration tests against a real PostgreSQL (see below)                    |
+| `pnpm build`                                             | compile to `dist/`                                                         |
+| `pnpm migration:generate src/database/migrations/<Name>` | generate a migration from entity changes                                   |
+| `pnpm migration:run` / `migration:revert`                | apply / revert migrations (ts-node)                                        |
+| `pnpm migration:run:prod`                                | apply migrations from the compiled build (`node dist/database/migrate.js`) |
+| `pnpm api:validate`                                      | validate `docs/api/openapi.yaml`                                           |
 
 ### Integration tests
 
@@ -129,13 +129,13 @@ cp .env.full.example .env.full     # fill in the secrets; it is git-ignored
 docker compose --env-file .env.full -f docker-compose.full.yml up --build
 ```
 
-| What | URL |
-| --- | --- |
-| Web UI | http://localhost:8080 |
-| REST API (through the frontend proxy) | http://localhost:8080/api/v1 |
-| WebSocket (Socket.IO namespace) | http://localhost:8080/realtime |
-| Swagger UI | http://localhost:8080/api/v1/docs |
-| Backend directly (debugging) | http://127.0.0.1:3000/api/v1 |
+| What                                  | URL                               |
+| ------------------------------------- | --------------------------------- |
+| Web UI                                | http://localhost:8080             |
+| REST API (through the frontend proxy) | http://localhost:8080/api/v1      |
+| WebSocket (Socket.IO namespace)       | http://localhost:8080/realtime    |
+| Swagger UI                            | http://localhost:8080/api/v1/docs |
+| Backend directly (debugging)          | http://127.0.0.1:3000/api/v1      |
 
 To check the whole stack in one go (build, wait for every healthcheck, migrations, REST and WebSocket through the web port), run `./scripts/full-stack-smoke.sh` (add `--down` to stop it and delete the data afterwards).
 
@@ -167,12 +167,12 @@ docker compose -f docker-compose.prod.yml up -d --wait
 
 `ssl/` and `secrets/` are git-ignored. Every variable in `.env.prod` is a `${...}` placeholder read from the environment; with `NODE_ENV=production` the app refuses to start unless `FRONTEND_URL`, `JIRA_REDIRECT_URI` and `JIRA_WEBHOOK_URL` are `https://` URLs. Set `HTTP_PORT` / `HTTPS_PORT` to move nginx off 80/443.
 
-| What | URL |
-| --- | --- |
-| REST API | https://localhost/api/v1 (HTTP on port 80 redirects here) |
-| Socket.IO | wss://localhost/realtime |
-| Liveness | https://localhost/api/v1/health/alive |
-| Readiness | https://localhost/api/v1/health/ready |
+| What      | URL                                                       |
+| --------- | --------------------------------------------------------- |
+| REST API  | https://localhost/api/v1 (HTTP on port 80 redirects here) |
+| Socket.IO | wss://localhost/realtime                                  |
+| Liveness  | https://localhost/api/v1/health/alive                     |
+| Readiness | https://localhost/api/v1/health/ready                     |
 
 The self-signed certificate makes browsers and curl complain (`curl -k`). Stop with `docker compose -f docker-compose.prod.yml down` (`-v` deletes the data). What was verified, with the commands: [`docs/tls-verification.md`](docs/tls-verification.md).
 
@@ -193,25 +193,26 @@ Every stack has a `backup` service: `pg_dump -Fc` daily at 03:00 Europe/Kyiv int
 
 Every variable is validated at startup (`src/config/validation.schema.ts`); the app refuses to start when one is missing or invalid. [`.env.example`](.env.example) documents all of them with sample values. Committed `.env.dev` holds development placeholders only, `.env.prod` holds `${...}` placeholders; real secrets come from the git-ignored `.env.local` or the process environment.
 
-| Variable | Required | Meaning |
-| --- | --- | --- |
-| `NODE_ENV` | yes | `development`, `production` or `test` |
-| `PORT`, `API_PREFIX`, `FRONTEND_URL` | `FRONTEND_URL` | HTTP port (default 3000), route prefix (default `api/v1`), allowed CORS/WebSocket origin |
-| `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `DATABASE_NAME` | yes | PostgreSQL connection |
-| `JWT_SECRET` | yes | HS256 secret, at least 32 characters |
-| `JWT_EXPIRES_IN` | no (`1h`) | access-token lifetime, **at most 1 h** |
-| `BCRYPT_ROUNDS` | no (`10`) | bcrypt cost, 10-15 |
-| `JIRA_CLIENT_ID`, `JIRA_CLIENT_SECRET` | yes | Atlassian OAuth 2.0 (3LO) app |
-| `JIRA_REDIRECT_URI` | yes | callback URL registered in the app; points at the **frontend** route `/jira/callback`; `https` in production |
-| `JIRA_SCOPES` | no | default `read:jira-work,write:jira-work,read:jira-user,offline_access` |
-| `JIRA_AUTH_BASE_URL`, `JIRA_API_BASE_URL` | no | Atlassian endpoints (override for tests; `https` in production) |
-| `TOKEN_ENCRYPTION_KEY` | yes | 64 hex characters (32 bytes) for AES-256-GCM |
-| `WEBHOOK_SECRET` | yes | at least 32 characters |
-| `OUTBOX_MAX_AGE_HOURS` | no (`24`) | a queued Jira move that keeps failing this long is dead-lettered (Admins notified; `POST /jira/sync/outbox/requeue-dead` re-queues them) |
-| `OUTBOX_BASE_DELAY_MS`, `OUTBOX_MAX_DELAY_MS` | no (`1000`, `45000`) | retry backoff: exponential with full jitter, floor and cap; the cap is also the longest wait after Jira is back, so it must stay below the 1-minute drain target (45 s + 5 s poll + attempt) |
-| `OUTBOX_MAX_ATTEMPTS` | no (`10000`) | safety cap on attempts per row (the age limit normally comes first) |
-| `OUTBOX_POLL_INTERVAL_SECONDS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_CONCURRENCY` | no (`5`, `20`, `5`) | outbox worker poll period (`0` = off), rows claimed per round, parallel sends |
-| `OUTBOX_LOCK_STALE_MS`, `OUTBOX_SENT_RETENTION_DAYS` | no (`30000`, `7`) | a claim older than this is reclaimed; how long `SENT` rows are kept |
+| Variable                                                                                    | Required             | Meaning                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                                                                  | yes                  | `development`, `production` or `test`                                                                                                                                                        |
+| `PORT`, `API_PREFIX`, `FRONTEND_URL`                                                        | `FRONTEND_URL`       | HTTP port (default 3000), route prefix (default `api/v1`), allowed CORS/WebSocket origin                                                                                                     |
+| `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `DATABASE_NAME` | yes                  | PostgreSQL connection                                                                                                                                                                        |
+| `JWT_SECRET`                                                                                | yes                  | HS256 secret, at least 32 characters                                                                                                                                                         |
+| `JWT_EXPIRES_IN`                                                                            | no (`1h`)            | access-token lifetime, **at most 1 h**                                                                                                                                                       |
+| `BCRYPT_ROUNDS`                                                                             | no (`10`)            | bcrypt cost, 10-15                                                                                                                                                                           |
+| `JIRA_CLIENT_ID`, `JIRA_CLIENT_SECRET`                                                      | yes                  | Atlassian OAuth 2.0 (3LO) app                                                                                                                                                                |
+| `JIRA_REDIRECT_URI`                                                                         | yes                  | callback URL registered in the app; points at the **frontend** route `/jira/callback`; `https` in production                                                                                 |
+| `JIRA_SCOPES`                                                                               | no                   | default `read:jira-work,write:jira-work,read:jira-user,offline_access`                                                                                                                       |
+| `JIRA_AUTH_BASE_URL`, `JIRA_API_BASE_URL`                                                   | no                   | Atlassian endpoints (override for tests; `https` in production)                                                                                                                              |
+| `TOKEN_ENCRYPTION_KEY`                                                                      | yes                  | 64 hex characters (32 bytes) for AES-256-GCM                                                                                                                                                 |
+| `WEBHOOK_SECRET`                                                                            | yes                  | at least 32 characters                                                                                                                                                                       |
+| `OUTBOX_MAX_AGE_HOURS`                                                                      | no (`24`)            | a queued Jira move that keeps failing this long is dead-lettered (Admins notified; `POST /jira/sync/outbox/requeue-dead` re-queues them)                                                     |
+| `OUTBOX_BASE_DELAY_MS`, `OUTBOX_MAX_DELAY_MS`                                               | no (`1000`, `45000`) | retry backoff: exponential with full jitter, floor and cap; the cap is also the longest wait after Jira is back, so it must stay below the 1-minute drain target (45 s + 5 s poll + attempt) |
+| `OUTBOX_MAX_ATTEMPTS`                                                                       | no (`10000`)         | safety cap on attempts per row (the age limit normally comes first)                                                                                                                          |
+| `OUTBOX_POLL_INTERVAL_SECONDS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_CONCURRENCY`                   | no (`5`, `20`, `5`)  | outbox worker poll period (`0` = off), rows claimed per round, parallel sends                                                                                                                |
+| `OUTBOX_LOCK_STALE_MS`, `OUTBOX_SENT_RETENTION_DAYS`                                        | no (`30000`, `7`)    | a claim older than this is reclaimed; how long `SENT` rows are kept                                                                                                                          |
+| `SYNC_LOG_RETENTION_DAYS`                                                                   | no (`30`)            | days a Jira sync log row is kept; older rows are purged by the 6-hourly webhook sweep                                                                                                        |
 
 ## API documentation and user guide
 
@@ -227,11 +228,11 @@ Branches `KAN-<n>`, Conventional Commits, PR template, code owners and the OpenS
 
 ## Team
 
-| Name | Role |
-| --- | --- |
-| Pavlo | PM + Fullstack developer - boards & cards module |
-| Edward | Fullstack developer - Jira integration module |
-| Denys | Fullstack developer - auth & users module |
+| Name   | Role                                                |
+| ------ | --------------------------------------------------- |
+| Pavlo  | PM + Fullstack developer - boards & cards module    |
+| Edward | Fullstack developer - Jira integration module       |
+| Denys  | Fullstack developer - auth & users module           |
 | Kyrylo | Fullstack developer - realtime module, DevOps/CI-CD |
 
 ## Related

@@ -1299,10 +1299,11 @@ paths:
       summary: Keep the Jira version or push the BoardSync version of a conflict (Admin)
       description: |
         `jira` reads the issue's current Jira status and moves the card to its column; nothing is
-        written to Jira. `boardsync` transitions the issue to the status of the conflict's
-        BoardSync column through the outbound status sync (one `sync_logs` row) and, when Jira
-        accepts it, moves the card back to that column. A conflict is resolved once; when the Jira
-        call fails the conflict stays unresolved.
+        written to Jira; when that Jira call fails the conflict stays unresolved. `boardsync`
+        resolves the conflict, moves the card back to the conflict's BoardSync column and queues
+        the matching Jira transition in the outbox in one transaction, without calling Jira in the
+        request; the worker sends it in the card's order and retries or dead-letters it like any
+        queued move. A conflict is resolved once.
       parameters:
         - name: conflictId
           in: path
@@ -1356,7 +1357,9 @@ paths:
       operationId: listJiraSyncLogs
       summary: Sync logs of a board, newest first (Admin)
       description: |
-        Returns paginated sync logs with optional status filter. Cursor-based pagination.
+        Returns paginated sync logs with optional status filter. Cursor-based pagination; a cursor
+        that is not a log of this board (for example one purged by the `SYNC_LOG_RETENTION_DAYS`
+        retention) answers 400.
       parameters:
         - $ref: '#/components/parameters/BoardIdQuery'
         - $ref: '#/components/parameters/Limit'

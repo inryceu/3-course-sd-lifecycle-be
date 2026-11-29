@@ -201,6 +201,7 @@ describe('Configuration validation schema', () => {
       expect(value.OUTBOX_MAX_DELAY_MS).toBe(45000);
       expect(value.OUTBOX_POLL_INTERVAL_SECONDS).toBe(5);
       expect(value.OUTBOX_BATCH_SIZE).toBe(20);
+      expect(value.SYNC_LOG_RETENTION_DAYS).toBe(30);
     });
 
     it.each([
@@ -212,6 +213,7 @@ describe('Configuration validation schema', () => {
       'OUTBOX_MAX_DELAY_MS',
       'OUTBOX_LOCK_STALE_MS',
       'OUTBOX_SENT_RETENTION_DAYS',
+      'SYNC_LOG_RETENTION_DAYS',
     ])('rejects a zero, negative or fractional %s', (key) => {
       for (const value of [0, -1, 1.5, 'often']) {
         expect(validate({ ...validConfig, [key]: value }).error).toBeDefined();
