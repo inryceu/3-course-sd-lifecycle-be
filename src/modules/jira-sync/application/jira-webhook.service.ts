@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IncomingHttpHeaders } from 'http';
-import { In, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { BOARDS_FACADE, BoardsFacade } from '../../boards';
 import { JiraConnectionEntity } from '../infrastructure/persistence/jira-connection.entity';
 import { JiraIssueMappingEntity } from '../infrastructure/persistence/jira-issue-mapping.entity';
@@ -13,7 +13,7 @@ import {
   ParsedJiraWebhook,
 } from './jira-webhook-payload';
 import { JiraStatusMappingService } from './jira-status-mapping.service';
-import { JiraSyncConflictDetector } from './jira-sync-conflict.detector';
+import { DetectedConflict, JiraSyncConflictDetector } from './jira-sync-conflict.detector';
 
 type StatusDelivery = Extract<ParsedJiraWebhook, { kind: 'status' }>;
 
@@ -124,46 +124,38 @@ export class JiraWebhookService {
     const columnId = columns.get(payload.status.id);
     if (!columnId) return 'unlinked';
 
-    const watermark = await this.advanceWatermark(link.id, payload.timestamp);
-    if (watermark === 'stale') return 'stale';
-
-    try {
-      const conflict = await this.conflicts.noteJiraChange(
-        {
-          linkId: link.id,
-          boardId: link.boardId,
-          cardId: link.cardId,
-          issueKey: link.jiraIssueKey,
-        },
-        {
-          columnId,
-          statusId: payload.status.id,
-          statusName: payload.status.name,
-          at: payload.timestamp === null ? new Date() : new Date(Number(payload.timestamp)),
-        },
-      );
-      // Jira wins a conflict: the card moves as for any delivery, then the conflict is logged.
-      const outcome = await this.boards.moveCardFromExternal({
-        boardId: link.boardId,
-        jiraIssueKey: link.jiraIssueKey,
-        columnId,
-      });
-      if (!conflict) return outcome;
-      await this.conflicts.record(conflict);
-      return `${outcome}+conflict`;
-    } catch (error) {
-      if (payload.timestamp !== null && watermark !== 'skipped') {
-        await this.restoreWatermark(link.id, payload.timestamp, watermark.previous).catch(
-          (restoreError: unknown) =>
-            this.logger.error(
-              `board=${link.boardId} outcome=watermark-restore-failed error=${
-                restoreError instanceof Error ? restoreError.message : 'unknown'
-              }`,
-            ),
+    const noted: { conflict: DetectedConflict | null } = { conflict: null };
+    // Watermark check, Jira-change bookkeeping and the move share one transaction under the board
+    // lock, so an older delivery can never be applied after a newer one (C-6).
+    const outcome = await this.boards.moveCardFromExternal({
+      boardId: link.boardId,
+      jiraIssueKey: link.jiraIssueKey,
+      columnId,
+      precondition: async (manager) => {
+        if (!(await this.advanceWatermark(manager, link.id, payload.timestamp))) return false;
+        noted.conflict = await this.conflicts.noteJiraChange(
+          {
+            linkId: link.id,
+            boardId: link.boardId,
+            cardId: link.cardId,
+            issueKey: link.jiraIssueKey,
+          },
+          {
+            columnId,
+            statusId: payload.status.id,
+            statusName: payload.status.name,
+            at: payload.timestamp === null ? new Date() : new Date(Number(payload.timestamp)),
+          },
+          manager,
         );
-      }
-      throw error;
-    }
+        return true;
+      },
+    });
+    if (outcome === 'skipped') return 'stale';
+    // Jira wins a conflict: the card moved as for any delivery, then the conflict is logged.
+    if (!noted.conflict) return outcome;
+    await this.conflicts.record(noted.conflict);
+    return `${outcome}+conflict`;
   }
 
   // ponytail: scans jira_connections per delivery (one row per connected board); index a
@@ -179,43 +171,30 @@ export class JiraWebhookService {
   }
 
   /**
-   * Records this delivery's timestamp unless an equal or newer one was already applied, in one
-   * statement that also returns the previous value.
+   * Records this delivery's timestamp unless an equal or newer one was already applied; `false`
+   * for a stale delivery. Runs in the move's transaction, so a failed move rolls it back.
    */
   private async advanceWatermark(
+    manager: EntityManager,
     linkId: string,
     timestamp: string | null,
-  ): Promise<'stale' | 'skipped' | { previous: string | null }> {
-    if (timestamp === null) return 'skipped';
-    const rows = await this.links.query<Array<{ previous: string | null }>>(
-      `WITH current AS (
-         SELECT id, last_jira_event_at FROM jira_issue_mappings WHERE id = $1 FOR UPDATE
-       ), advanced AS (
-         UPDATE jira_issue_mappings AS m
-            SET last_jira_event_at = $2
-           FROM current
-          WHERE m.id = current.id
-            AND (current.last_jira_event_at IS NULL OR current.last_jira_event_at < $2)
-         RETURNING current.last_jira_event_at AS previous
-       )
-       SELECT previous FROM advanced`,
+  ): Promise<boolean> {
+    if (timestamp === null) return true;
+    const rows = await manager.query<unknown[]>(
+      `UPDATE jira_issue_mappings SET last_jira_event_at = $2
+        WHERE id = $1 AND (last_jira_event_at IS NULL OR last_jira_event_at < $2)
+        RETURNING id`,
       [linkId, timestamp],
     );
-    return rows.length === 0 ? 'stale' : { previous: rows[0].previous };
+    return rowsOf(rows).length > 0;
   }
+}
 
-  /** Gives the watermark back after a failed move, unless a newer delivery advanced it since. */
-  private async restoreWatermark(
-    linkId: string,
-    timestamp: string,
-    previous: string | null,
-  ): Promise<void> {
-    await this.links.query(
-      `UPDATE jira_issue_mappings SET last_jira_event_at = $3
-        WHERE id = $1 AND last_jira_event_at = $2`,
-      [linkId, timestamp, previous],
-    );
-  }
+/** TypeORM returns `[rows, count]` for an UPDATE ... RETURNING on Postgres. */
+function rowsOf(raw: unknown[]): unknown[] {
+  return raw.length === 2 && Array.isArray(raw[0]) && typeof raw[1] === 'number'
+    ? (raw[0] as unknown[])
+    : raw;
 }
 
 /** `issue.self` is on the site URL, or on api.atlassian.com/ex/jira/<cloudId>/ for OAuth apps. */

@@ -541,19 +541,22 @@ describe('Jira sync conflicts (e2e)', () => {
       await expect(columnOf(card.id)).resolves.toBe(done);
     });
 
-    it('pushes the BoardSync version through the status sync, then refuses a second resolve', async () => {
+    it('queues the BoardSync version in the outbox, sends it, then refuses a second resolve', async () => {
       const { board, card, issueKey, done } = await conflictByLateUserMove();
       const [conflict] = await conflicts(board.id);
+      const logsBefore = (await logsFor(card.id)).length;
 
       const response = await resolve(conflict.id, 'boardsync').expect(200);
 
       expect(response.body).toMatchObject({ resolution: 'boardsync', resolvedById: admin.id });
+      await expect(columnOf(card.id)).resolves.toBe(done);
+      // The worker sends the queued transition even though Jira changed the issue < 5 s ago.
+      const rows = await waitForLogs(card.id, logsBefore + 1);
       expect(jira.doTransitionCalls).toEqual([
         expect.objectContaining({ issueIdOrKey: issueKey, transitionId: transition(DONE).id }),
       ]);
       expect(jira.statuses.get(issueKey)).toBe(DONE);
       await expect(columnOf(card.id)).resolves.toBe(done);
-      const rows = await logsFor(card.id);
       expect(rows[rows.length - 1]).toMatchObject({
         status: SyncStatus.SUCCESS,
         payload: expect.objectContaining({ outcome: 'transitioned' }) as unknown,
@@ -562,16 +565,25 @@ describe('Jira sync conflicts (e2e)', () => {
       await resolve(conflict.id, 'jira').expect(409);
     });
 
-    it('answers 502 and keeps the conflict open when Jira rejects the push', async () => {
-      const { board, card, doing } = await conflictByLateUserMove();
+    it('keeps the conflict resolved and lets the outbox retry when Jira rejects the push', async () => {
+      const { board, card, done } = await conflictByLateUserMove();
       const [conflict] = await conflicts(board.id);
+      const logsBefore = (await logsFor(card.id)).length;
       jira.doTransitionError = new JiraServerError(503, 1, 1);
 
-      await resolve(conflict.id, 'boardsync').expect(502);
+      await resolve(conflict.id, 'boardsync').expect(200);
 
-      await expect(columnOf(card.id)).resolves.toBe(doing);
+      const rows = await waitForLogs(card.id, logsBefore + 1);
+      expect(rows[rows.length - 1]).toMatchObject({ status: SyncStatus.FAILED });
+      await expect(columnOf(card.id)).resolves.toBe(done);
       const [after] = await conflicts(board.id);
-      expect(after).toMatchObject({ resolution: 'jira', resolvedAt: null });
+      expect(after).toMatchObject({ resolution: 'boardsync' });
+      expect(after.resolvedAt).not.toBeNull();
+      const pending = await dataSource.query<unknown[]>(
+        `SELECT 1 FROM sync_outbox WHERE card_id = $1 AND status = 'PENDING'`,
+        [card.id],
+      );
+      expect(pending).toHaveLength(1);
     });
 
     it('lets only admins resolve and validates the resolution', async () => {

@@ -327,14 +327,18 @@ describe('BoardsService gaps', () => {
       requireAdmin,
     } as unknown as BoardAccessService;
     const publish = jest.fn().mockResolvedValue(undefined);
+    const manager = { delete: jest.fn().mockResolvedValue(undefined) };
+    const dataSource = {
+      transaction: jest.fn((work: (m: typeof manager) => Promise<unknown>) => work(manager)),
+    };
     const service = new BoardsService(
-      {} as DataSource,
+      dataSource as unknown as DataSource,
       boards as unknown as Repository<BoardEntity>,
       memberships as unknown as Repository<BoardMembershipEntity>,
       access,
       { publish } as unknown as EventPublisher,
     );
-    return { service, boards, memberships, publish, requireAdmin };
+    return { service, boards, memberships, publish, requireAdmin, manager };
   }
 
   it('lists the boards of the caller with the caller role and skips memberships whose board is gone', async () => {
@@ -381,10 +385,14 @@ describe('BoardsService gaps', () => {
     await expect(service.update('u1', 'b1', {})).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('remove needs an Admin and deletes by id', async () => {
-    const { service, boards, requireAdmin } = setup();
+  it('remove needs an Admin, deletes the board with its notifications and announces it', async () => {
+    const { service, requireAdmin, manager, publish } = setup();
     await service.remove('u1', 'b1');
     expect(requireAdmin).toHaveBeenCalledWith('u1', 'b1');
-    expect(boards.delete).toHaveBeenCalledWith({ id: 'b1' });
+    expect(manager.delete).toHaveBeenCalledWith(NotificationEntity, { boardId: 'b1' });
+    expect(manager.delete).toHaveBeenCalledWith(BoardEntity, { id: 'b1' });
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'board.deleted', boardId: 'b1', actorId: 'u1' }),
+    );
   });
 });

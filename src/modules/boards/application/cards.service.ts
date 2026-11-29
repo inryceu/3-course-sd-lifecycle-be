@@ -10,6 +10,7 @@ import { CardEntity } from '../infrastructure/persistence/card.entity';
 import { BoardColumnEntity } from '../infrastructure/persistence/column.entity';
 import { LabelEntity } from '../infrastructure/persistence/label.entity';
 import { BoardAccessService } from './board-access.service';
+import { ExternalCardMove, ExternalMoveResult } from './boards-facade.port';
 import { toBoardSnapshot, toCardSnapshot } from './board-events';
 import { CardView, toCardView } from './views';
 import { OutboxService } from '../../../common/outbox/outbox.service';
@@ -263,6 +264,9 @@ export class CardsService {
         payload: { board: await this.boardSnapshot(card.boardId) },
       }),
     );
+    await this.events.publish(
+      createEvent('card.deleted', { boardId: card.boardId, actorId: userId, payload: { cardId } }),
+    );
   }
 
   /**
@@ -383,16 +387,12 @@ export class CardsService {
     return { cardId: view.id, outcome };
   }
 
-  async moveFromExternal(input: {
-    boardId: string;
-    jiraIssueKey: string;
-    columnId: string;
-    position?: number;
-  }): Promise<'moved' | 'unchanged' | 'not-found'> {
+  async moveFromExternal(input: ExternalCardMove): Promise<ExternalMoveResult> {
     const { boardId, jiraIssueKey, columnId: targetColumnId, position: targetPosition } = input;
 
     const result = await this.dataSource.transaction(async (manager) => {
       await this.lockBoard(manager, boardId);
+      if (input.precondition && !(await input.precondition(manager))) return 'skipped';
       const current = await manager.findOne(CardEntity, {
         where: { boardId, jiraIssueKey },
         relations: { labels: true },
@@ -435,7 +435,7 @@ export class CardsService {
       return { view: toCardView(moved), fromColumnId: from.columnId };
     });
 
-    if (result === 'not-found' || result === 'unchanged') {
+    if (typeof result === 'string') {
       return result;
     }
 

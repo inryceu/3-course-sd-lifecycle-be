@@ -42,6 +42,8 @@ interface TransitionPayload {
   targetColumnId: string;
   /** ISO time of the user's move (the outbox row is written in the move's transaction). */
   occurredAt?: string;
+  /** Set when an admin resolved a conflict for BoardSync: that Jira change must not win again. */
+  resolvesConflictId?: string;
 }
 
 /** The gateway gave up on a 429: retry after Jira's `Retry-After` (the worker clamps it). */
@@ -173,11 +175,14 @@ export class JiraStatusSyncOutboxHandler implements OutboxHandler, OnModuleInit 
       columnId: p.targetColumnId,
       at: new Date(p.occurredAt ?? row.createdAt ?? Date.now()),
     };
+    // An admin's resolution overrides Jira on purpose: only a Jira change made after it wins.
+    const windowMs = p.resolvesConflictId ? 0 : undefined;
     // KAN-45: record the move for the inbound side, then let a Jira change that overtook it win.
     if (ref) {
+      const noted = await this.conflicts.noteBoardMove(ref, move);
       const lost =
-        (await this.conflicts.noteBoardMove(ref, move)) ??
-        (await this.conflicts.overtakenBy(ref, move));
+        (windowMs === undefined ? noted : null) ??
+        (await this.conflicts.overtakenBy(ref, move, windowMs));
       if (lost) return this.jiraWins(lost);
     }
 
@@ -215,7 +220,7 @@ export class JiraStatusSyncOutboxHandler implements OutboxHandler, OnModuleInit 
 
     const chosen = candidates[0].transition;
     // A Jira change may have landed while this move waited in the queue or the attempt ran.
-    const overtaken = ref && (await this.conflicts.overtakenBy(ref, move));
+    const overtaken = ref && (await this.conflicts.overtakenBy(ref, move, windowMs));
     if (overtaken) return this.jiraWins(overtaken);
     try {
       await this.gateway.doTransition({

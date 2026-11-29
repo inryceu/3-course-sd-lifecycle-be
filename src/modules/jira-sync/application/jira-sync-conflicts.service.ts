@@ -7,16 +7,16 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
+import { OutboxService } from '../../../common/outbox/outbox.service';
+import { OutboxWorker } from '../../../common/outbox/outbox.worker';
 import { BOARDS_FACADE, BoardsFacade } from '../../boards';
 import {
   ConflictResolution,
   SyncConflictLogEntity,
 } from '../infrastructure/persistence/sync-conflict-log.entity';
-import { SyncStatus } from '../infrastructure/persistence/sync-log.entity';
 import { toHttpError } from './jira-errors.mapper';
 import { JIRA_GATEWAY, JiraGateway } from './jira-gateway.port';
 import { JiraStatusMappingService } from './jira-status-mapping.service';
-import { JiraStatusSyncService } from './jira-status-sync.service';
 
 const JIRA_CALL_BUDGET_MS = 5_000;
 
@@ -67,8 +67,9 @@ export class JiraSyncConflictsService {
     private readonly conflicts: Repository<SyncConflictLogEntity>,
     private readonly statusMappings: JiraStatusMappingService,
     @Inject(JIRA_GATEWAY) private readonly gateway: JiraGateway,
-    private readonly statusSync: JiraStatusSyncService,
     @Inject(BOARDS_FACADE) private readonly boards: BoardsFacade,
+    private readonly outbox: OutboxService,
+    private readonly worker: OutboxWorker,
   ) {}
 
   /** Newest first; the cursor is the id of the last item of the previous page. */
@@ -98,8 +99,9 @@ export class JiraSyncConflictsService {
   }
 
   /**
-   * `jira` aligns the card with Jira's current status; `boardsync` sends the BoardSync column to
-   * Jira and moves the card back to it. The conflict is claimed first so it is resolved once.
+   * `jira` aligns the card with Jira's current status; `boardsync` moves the card back to the
+   * BoardSync column and queues the matching Jira transition in the outbox, so it keeps the
+   * card's order with any other queued move. The conflict is claimed so it is resolved once.
    */
   async resolve(
     userId: string,
@@ -110,6 +112,11 @@ export class JiraSyncConflictsService {
     if (!conflict) throw new NotFoundException('Conflict not found');
     await this.statusMappings.requireRole(userId, conflict.boardId, true);
 
+    if (resolution === 'boardsync') {
+      await this.keepBoardSync(conflict, userId);
+      return toView((await this.conflicts.findOne({ where: { id: conflictId } })) ?? conflict);
+    }
+
     const claimed = await this.conflicts.update(
       { id: conflictId, resolvedAt: IsNull() },
       { resolution, resolvedAt: new Date(), resolvedById: userId },
@@ -117,11 +124,7 @@ export class JiraSyncConflictsService {
     if (!claimed.affected) throw new ConflictException('The conflict is already resolved');
 
     try {
-      if (resolution === 'jira') {
-        await this.keepJira(conflict);
-      } else {
-        await this.pushBoardSync(conflict);
-      }
+      await this.keepJira(conflict);
     } catch (error) {
       await this.conflicts.update(
         { id: conflictId },
@@ -150,23 +153,39 @@ export class JiraSyncConflictsService {
     });
   }
 
-  private async pushBoardSync(conflict: SyncConflictLogEntity): Promise<void> {
-    const result = await this.statusSync.push({
-      boardId: conflict.boardId,
-      cardId: conflict.cardId,
-      issueKey: conflict.jiraIssueKey,
-      fromColumnId: conflict.jiraColumnId,
-      toColumnId: conflict.boardColumnId,
-    });
-    if (result.status !== SyncStatus.SUCCESS) {
-      throw new BadGatewayException(
-        `Jira did not take the BoardSync version: ${result.reason ?? 'sync failed'}`,
-      );
-    }
-    await this.boards.moveCardFromExternal({
-      boardId: conflict.boardId,
-      jiraIssueKey: conflict.jiraIssueKey,
+  /** Claim, outbox row and card move commit together, under the board lock. */
+  private async keepBoardSync(conflict: SyncConflictLogEntity, userId: string): Promise<void> {
+    const { id, boardId, cardId, jiraIssueKey } = conflict;
+    const outcome = await this.boards.moveCardFromExternal({
+      boardId,
+      jiraIssueKey,
       columnId: conflict.boardColumnId,
+      precondition: async (manager) => {
+        const claimed = await manager.update(
+          SyncConflictLogEntity,
+          { id, resolvedAt: IsNull() },
+          { resolution: 'boardsync', resolvedAt: new Date(), resolvedById: userId },
+        );
+        if (!claimed.affected) return false;
+        await this.outbox.enqueue(manager, {
+          operation: 'TRANSITION_ISSUE',
+          boardId,
+          cardId,
+          actorId: userId,
+          payload: {
+            cardId,
+            boardId,
+            jiraIssueKey,
+            fromColumnId: conflict.jiraColumnId,
+            targetColumnId: conflict.boardColumnId,
+            occurredAt: new Date().toISOString(),
+            resolvesConflictId: id,
+          },
+        });
+        return true;
+      },
     });
+    if (outcome === 'skipped') throw new ConflictException('The conflict is already resolved');
+    this.worker.kick();
   }
 }

@@ -10,6 +10,7 @@ import {
   BoardSummary,
   ExternalCardInput,
   ExternalCardMove,
+  ExternalMoveResult,
   ExternalUpsertResult,
 } from './boards-facade.port';
 import { CardsService } from './cards.service';
@@ -51,7 +52,7 @@ export class BoardsFacadeService implements BoardsFacade {
     return this.cards.upsertFromExternal(input);
   }
 
-  moveCardFromExternal(input: ExternalCardMove): Promise<'moved' | 'unchanged' | 'not-found'> {
+  moveCardFromExternal(input: ExternalCardMove): Promise<ExternalMoveResult> {
     return this.cards.moveFromExternal(input);
   }
 

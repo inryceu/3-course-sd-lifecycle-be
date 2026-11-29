@@ -45,6 +45,10 @@ function setup(options: { nodeEnv?: string; url?: string } = {}) {
     }),
   };
   const deliveries = { deleteExpired: jest.fn().mockResolvedValue(undefined) };
+  const cleanup = {
+    purgeBoard: jest.fn().mockResolvedValue(undefined),
+    purgeSyncLogs: jest.fn().mockResolvedValue(0),
+  };
   const config = {
     get: jest.fn((key: string) => {
       if (key === 'jira.webhookUrl') return options.url === undefined ? URL : options.url;
@@ -59,10 +63,11 @@ function setup(options: { nodeEnv?: string; url?: string } = {}) {
     boards as never,
     gateway as never,
     deliveries as never,
+    cleanup as never,
     config as never,
     dataSource as never,
   );
-  return { service, webhooks, connections, boards, gateway, deliveries, runner, query };
+  return { service, webhooks, connections, boards, gateway, deliveries, cleanup, runner, query };
 }
 
 describe('JiraWebhookLifecycleService registration', () => {
@@ -248,6 +253,35 @@ describe('JiraWebhookLifecycleService sweep', () => {
 
     expect(result.refreshed).toBe(0);
     expect(webhooks.update).not.toHaveBeenCalled();
+  });
+
+  it('purges, and never refreshes, the webhook and connection of a deleted board', async () => {
+    const { service, webhooks, connections, boards, gateway, cleanup } = setup();
+    webhooks.find.mockResolvedValue([
+      {
+        id: 'row-1',
+        boardId: 'gone',
+        webhookId: 42,
+        expiresAt: new Date(NOW.getTime() + 24 * 60 * 60 * 1000),
+      },
+    ]);
+    connections.find.mockResolvedValue([{ boardId: 'gone-too' }]);
+    boards.getBoardSummary.mockResolvedValue(null);
+
+    const result = await service.sweep(NOW);
+
+    expect(gateway.refreshWebhooks).not.toHaveBeenCalled();
+    expect(gateway.registerWebhook).not.toHaveBeenCalled();
+    expect(cleanup.purgeBoard.mock.calls).toEqual([['gone'], ['gone-too']]);
+    expect(result).toMatchObject({ refreshed: 0, registered: 0 });
+  });
+
+  it('purges old sync logs on every sweep and survives a purge failure', async () => {
+    const { service, cleanup } = setup();
+    cleanup.purgeSyncLogs.mockRejectedValue(new Error('db down'));
+
+    await expect(service.sweep(NOW)).resolves.toMatchObject({ acquired: true });
+    expect(cleanup.purgeSyncLogs).toHaveBeenCalledWith(NOW);
   });
 
   it('registers a missing webhook for a connected and linked board', async () => {

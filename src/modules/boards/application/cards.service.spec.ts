@@ -440,7 +440,7 @@ describe('CardsService.remove', () => {
     await service.remove('u1', 'c1');
     expect(manager.delete).toHaveBeenCalledWith(CardEntity, { id: 'c1' });
     expect(calls.map((c) => c.set)).toEqual(['position - 1']);
-    expect(published(publish)).toEqual(['board.updated']);
+    expect(published(publish)).toEqual(['board.updated', 'card.deleted']);
   });
 
   it('does not announce a removal that already happened elsewhere', async () => {

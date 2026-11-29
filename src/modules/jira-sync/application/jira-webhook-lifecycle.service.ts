@@ -4,6 +4,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { BOARDS_FACADE, BoardsFacade } from '../../boards';
 import { JiraConnectionEntity } from '../infrastructure/persistence/jira-connection.entity';
+import { JiraDataCleanupService } from './jira-data-cleanup.service';
 import { JiraWebhookEntity } from '../infrastructure/persistence/jira-webhook.entity';
 import { JIRA_GATEWAY, JiraGateway } from './jira-gateway.port';
 import { JiraWebhookDeliveryService } from './jira-webhook-delivery.service';
@@ -39,6 +40,7 @@ export class JiraWebhookLifecycleService implements OnModuleInit, OnModuleDestro
     @Inject(BOARDS_FACADE) private readonly boards: BoardsFacade,
     @Inject(JIRA_GATEWAY) private readonly gateway: JiraGateway,
     private readonly deliveries: JiraWebhookDeliveryService,
+    private readonly cleanup: JiraDataCleanupService,
     private readonly config: ConfigService,
     @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
@@ -146,6 +148,9 @@ export class JiraWebhookLifecycleService implements OnModuleInit, OnModuleDestro
     await this.deliveries.deleteExpired(now).catch((error: unknown) => {
       this.logFailure('delivery-cleanup', error);
     });
+    await this.cleanup.purgeSyncLogs(now).catch((error: unknown) => {
+      this.logFailure('sync-log-retention', error);
+    });
 
     let refreshed = 0;
     let replaced = 0;
@@ -155,6 +160,7 @@ export class JiraWebhookLifecycleService implements OnModuleInit, OnModuleDestro
 
     for (const row of rows) {
       if (row.expiresAt.getTime() > now.getTime() + REFRESH_WINDOW_MS) continue;
+      if (await this.purgeIfBoardGone(row.boardId)) continue;
       if (row.expiresAt.getTime() < graceBoundary.getTime()) {
         if (await this.registerForBoard(row.boardId, { force: true, now })) {
           replaced += 1;
@@ -184,7 +190,11 @@ export class JiraWebhookLifecycleService implements OnModuleInit, OnModuleDestro
     const connections = await this.connections.find({ select: { boardId: true } });
     for (const connection of connections) {
       const board = await this.boards.getBoardSummary(connection.boardId);
-      if (!board?.jiraProjectKey) continue;
+      if (!board) {
+        await this.purgeIfBoardGone(connection.boardId);
+        continue;
+      }
+      if (!board.jiraProjectKey) continue;
       const existing = await this.webhooks.findOne({ where: { boardId: connection.boardId } });
       if (existing?.projectKey === board.jiraProjectKey) continue;
       if (await this.registerForBoard(connection.boardId, { now })) {
@@ -196,6 +206,15 @@ export class JiraWebhookLifecycleService implements OnModuleInit, OnModuleDestro
       `outcome=sweep refreshed=${refreshed} replaced=${replaced} registered=${registered}`,
     );
     return { acquired: true, refreshed, replaced, registered };
+  }
+
+  /** A board deleted while its `board.deleted` cleanup was lost: drop its Jira data now. */
+  private async purgeIfBoardGone(boardId: string): Promise<boolean> {
+    if (await this.boards.getBoardSummary(boardId)) return false;
+    await this.cleanup.purgeBoard(boardId).catch((error: unknown) => {
+      this.logFailure(`board=${boardId} orphan-cleanup`, error);
+    });
+    return true;
   }
 
   private async findExpiration(boardId: string, webhookId: number, now: Date): Promise<Date> {

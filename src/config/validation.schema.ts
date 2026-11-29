@@ -127,6 +127,9 @@ export const validationSchema = Joi.object({
   OUTBOX_MAX_DELAY_MS: Joi.number().integer().min(1).default(45000),
   OUTBOX_LOCK_STALE_MS: Joi.number().integer().min(1).default(30000),
   OUTBOX_SENT_RETENTION_DAYS: Joi.number().integer().min(1).default(7),
+
+  // Days a Jira sync log row is kept; the 6-hourly webhook sweep purges older rows.
+  SYNC_LOG_RETENTION_DAYS: Joi.number().integer().min(1).default(30),
 }).required();
 
 /** Converts a Joi validation error to one readable message listing every problem. */

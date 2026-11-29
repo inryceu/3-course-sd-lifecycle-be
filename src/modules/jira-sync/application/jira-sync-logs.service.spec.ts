@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { BoardRole, BoardsFacade } from '../../boards';
 import {
@@ -62,12 +62,26 @@ function setup() {
 
       const query = {
         leftJoinAndSelect: jest.fn().mockReturnThis(),
+        innerJoin: jest.fn().mockReturnThis(),
         where: jest.fn((condition: string, params?: Record<string, unknown>) => {
-          if (condition.includes('m.boardId = :boardId') && params) {
+          if (condition.includes(':boardId') && params) {
             filterBoardId = params['boardId'] as string;
+          }
+          if (condition.includes('p.id = :cursor') && params) {
+            filterCursor = params['cursor'] as string;
           }
           return query;
         }),
+        // Cursor check: the cursor is a log of the board.
+        getExists: jest.fn(() =>
+          Promise.resolve(
+            logs.some(
+              (l) =>
+                l.id === filterCursor &&
+                mappings.find((m) => m.id === l.mappingId)?.boardId === filterBoardId,
+            ),
+          ),
+        ),
         andWhere: jest.fn((condition: string, params?: Record<string, unknown>) => {
           if (condition.includes('l.status = :status') && params) {
             filterStatus = params['status'] as SyncStatus;
@@ -224,6 +238,20 @@ describe('JiraSyncLogsService', () => {
       expect(page2.items).toHaveLength(2);
       expect(page2.items[0].id).toBe('log-3');
       expect(page2.nextCursor).toBe('log-2');
+    });
+
+    it('answers 400 for a cursor that is unknown or belongs to another board', async () => {
+      const { service, logs, mappings, boardsFacade } = setup();
+      boardsFacade.getMemberRole.mockResolvedValue(BoardRole.ADMIN);
+      mappings().push(makeMapping({ id: 'mapping-2', boardId: 'board-2' }));
+      logs().push(makeLog({ id: 'other-board-log', mappingId: 'mapping-2' }));
+
+      await expect(service.list('user-1', 'board-1', 2, 'missing')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      await expect(service.list('user-1', 'board-1', 2, 'other-board-log')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
     });
 
     it('filters by status', async () => {

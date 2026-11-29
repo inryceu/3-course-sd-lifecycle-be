@@ -1,4 +1,4 @@
-import { Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { BaseEntity } from '../../../../common/entities/base.entity';
 import { JiraIssueMappingEntity } from './jira-issue-mapping.entity';
 
@@ -14,6 +14,8 @@ export enum SyncStatus {
 }
 
 @Entity('sync_logs')
+// The migration creates it as (mapping_id, "createdAt" DESC, id DESC).
+@Index('IDX_sync_logs_mapping_created', ['mappingId', 'createdAt', 'id'])
 export class SyncLogEntity extends BaseEntity {
   @Column({ type: 'enum', enum: SyncDirection })
   direction: SyncDirection;
