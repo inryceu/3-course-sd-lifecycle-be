@@ -262,6 +262,8 @@ describe('BoardsFacadeService', () => {
       repo<BoardEntity>({}),
       access(BoardRole.ADMIN),
       events(),
+      undefined as never,
+      undefined as never,
     );
     return { service, findOne, save };
   };

@@ -32,7 +32,7 @@ The worker (`OutboxWorker`) polls every `OUTBOX_POLL_INTERVAL_SECONDS` (5 s) and
 
 **Conflicts (KAN-45).** Before sending, the handler records the move (`noteBoardMove`, with the move's own time, so the inbound webhook can detect it) and checks `overtakenBy`: a Jira status change to another column at most 5 s before the move or at any time after it wins. The check runs again right before `doTransition`. A move that lost is not sent; the card goes to the column of Jira's status, one `sync_conflict_log` row (resolution `jira`) and one `jira.conflict` notification are created, the sync log gets a `CONFLICT` row, and the outbox row ends `SENT` with outcome `conflict`. A Jira change that arrives while the move is waiting in the queue is therefore never overwritten after the outage.
 
-**Not in the outbox.** Comment mirroring (KAN-44) still calls Jira directly (needs a duplicate-safe marker first); an Admin's "push BoardSync version" conflict resolution also uses the direct path on purpose, without the conflict check.
+**Comments.** Comment mirroring uses the same outbox as `ADD_COMMENT` rows (KAN-69, see `src/modules/jira-sync/README.md`); those rows are never coalesced or superseded. **Not in the outbox:** an Admin's "push BoardSync version" conflict resolution also uses the direct path on purpose, without the conflict check.
 
 The sections below describe the attempt itself (budget, target selection, failure reasons, `sync_logs`). The handler implements the same steps; the listener they mention now only wakes the worker (`JiraStatusSyncListener` contains no Jira logic), and the per-issue promise chain serves only the Admin's push.
 

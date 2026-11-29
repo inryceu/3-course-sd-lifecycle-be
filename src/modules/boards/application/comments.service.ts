@@ -5,14 +5,15 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import {
   CommentSnapshot,
   EVENT_PUBLISHER,
   EventPublisher,
   createEvent,
 } from '../../../common/events';
+import { OutboxService } from '../../../common/outbox/outbox.service';
 import { BoardRole } from '../domain/board-role';
 import { BoardEntity } from '../infrastructure/persistence/board.entity';
 import { CardEntity } from '../infrastructure/persistence/card.entity';
@@ -63,6 +64,8 @@ export class CommentsService {
     @InjectRepository(BoardEntity) private readonly boards: Repository<BoardEntity>,
     private readonly access: BoardAccessService,
     @Inject(EVENT_PUBLISHER) private readonly events: EventPublisher,
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly outbox: OutboxService,
   ) {}
 
   async list(userId: string, cardId: string, limit: number = 50, cursor?: string) {
@@ -112,7 +115,14 @@ export class CommentsService {
       text,
       syncedToJira: false,
     });
-    const saved = await this.comments.save(comment);
+    // A comment on a Jira-linked card carries its durable mirror intent in the same transaction.
+    const saved = card.jiraIssueKey
+      ? await this.dataSource.transaction(async (manager) => {
+          const created = await manager.save(comment);
+          await this.enqueueJiraMirror(manager, card, created);
+          return created;
+        })
+      : await this.comments.save(comment);
     const snapshot = toCommentSnapshot(saved);
 
     await this.events.publish(
@@ -125,6 +135,33 @@ export class CommentsService {
     );
 
     return snapshot;
+  }
+
+  private async enqueueJiraMirror(
+    manager: EntityManager,
+    card: CardEntity,
+    comment: CommentEntity,
+  ): Promise<void> {
+    const board = await manager.findOne(BoardEntity, {
+      where: { id: card.boardId },
+      select: { id: true, jiraProjectKey: true },
+    });
+    if (!board?.jiraProjectKey) return;
+    await this.outbox.enqueue(manager, {
+      operation: 'ADD_COMMENT',
+      boardId: card.boardId,
+      cardId: card.id,
+      actorId: comment.authorId,
+      payload: {
+        commentId: comment.id,
+        cardId: card.id,
+        boardId: card.boardId,
+        jiraIssueKey: card.jiraIssueKey,
+        authorId: comment.authorId,
+        text: comment.text,
+        occurredAt: new Date().toISOString(),
+      },
+    });
   }
 
   async markSynced(cardId: string, commentId: string): Promise<void> {
