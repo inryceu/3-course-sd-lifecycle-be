@@ -1,5 +1,4 @@
 import { INestApplication } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
@@ -9,61 +8,21 @@ import {
   loadOutboxConfig,
   OUTBOX_CLOCK,
   OUTBOX_CONFIG,
-  OutboxClock,
   OutboxConfig,
 } from '@common/outbox/outbox.config';
 import { SyncOutboxEntity } from '@common/outbox/infrastructure/persistence/sync-outbox.entity';
 import { OutboxWorker } from '@common/outbox/outbox.worker';
-import { JiraStub, JiraStatus, JiraTransition } from './support/jira-stub';
+import { JiraStub } from './support/jira-stub';
+import { ALL_STATUSES, DOING, makeTransition, MutableClock, TODO } from './support/fixtures';
 import { SeedContext, seedBoard, seedCard } from './support/seed';
 import { bearer, BoardBody, PREFIX, registerUser, TestUser } from '../../helpers';
 
 const CLOUD_ID = 'cloud-outage-test';
 const PROJECT_KEY = 'OUT';
-const RETRY_BUDGET_MS = 60_000;
-const DEFAULT_MAX_DELAY_MS = 45_000;
+/** NFR: a failed sync is retried within one minute. */
+const RESYNC_LIMIT_MS = 60_000;
 
-function makeStatus(id: string, name: string, key: string): JiraStatus {
-  return {
-    id,
-    name,
-    statusCategory: { id: key === 'done' ? 3 : key === 'indeterminate' ? 2 : 1, key, name: key },
-  };
-}
-
-const TODO = makeStatus('1', 'To Do', 'new');
-const DOING = makeStatus('3', 'In Progress', 'indeterminate');
-const DONE = makeStatus('9', 'Done', 'done');
-const ALL_STATUSES = [TODO, DOING, DONE];
-
-function makeTransition(to: JiraStatus): JiraTransition {
-  return {
-    id: `${to.id}1`,
-    name: `To ${to.name}`,
-    to,
-    hasScreen: false,
-    isGlobal: true,
-    isInitial: false,
-    isConditional: false,
-    isAvailable: true,
-  };
-}
-
-class MutableClock implements OutboxClock {
-  private current: Date;
-
-  constructor(start: Date = new Date()) {
-    this.current = new Date(start);
-  }
-
-  now(): Date {
-    return new Date(this.current);
-  }
-
-  advance(ms: number): void {
-    this.current = new Date(this.current.getTime() + ms);
-  }
-}
+const outboxConfig = loadOutboxConfig();
 
 describe('jira-sync HTTP outage recovery (component, real gateway + stub)', () => {
   const stub = new JiraStub({ baseUrl: '', cloudId: CLOUD_ID });
@@ -143,7 +102,7 @@ describe('jira-sync HTTP outage recovery (component, real gateway + stub)', () =
     process.env.JIRA_API_BASE_URL = stub.url;
 
     const config: OutboxConfig = {
-      ...loadOutboxConfig(),
+      ...outboxConfig,
       pollIntervalSeconds: 0,
       batchSize: 1,
       concurrency: 1,
@@ -162,11 +121,6 @@ describe('jira-sync HTTP outage recovery (component, real gateway + stub)', () =
     dataSource = app.get(DataSource);
     worker = app.get(OutboxWorker);
     admin = await registerUser(app, 'outage-admin');
-
-    const configuredMaxDelay = Number(
-      app.get(ConfigService).get<number>('OUTBOX_MAX_DELAY_MS') ?? DEFAULT_MAX_DELAY_MS,
-    );
-    expect(configuredMaxDelay).toBeLessThanOrEqual(RETRY_BUDGET_MS);
   });
 
   afterAll(async () => {
@@ -179,6 +133,7 @@ describe('jira-sync HTTP outage recovery (component, real gateway + stub)', () =
 
   beforeEach(() => {
     stub.reset();
+    clock.reset();
   });
 
   it('3 moves survive a Jira outage, retry within 60 s and arrive once each, in order', async () => {
@@ -211,10 +166,15 @@ describe('jira-sync HTTP outage recovery (component, real gateway + stub)', () =
       expect(stub.issues.get(issueKey)?.status.id).toBe(TODO.id);
     }
 
-    // Connectivity is back; the retry budget (<= 60 s) covers the configured max delay.
+    // Connectivity is back. Every retry is scheduled within the configured max delay, and that
+    // delay stays inside the 1-minute limit; moving the clock by exactly the latest due time
+    // makes every row due.
+    expect(outboxConfig.maxDelayMs).toBeLessThanOrEqual(RESYNC_LIMIT_MS);
+    const waits = retrying.map((row) => row.availableAt.getTime() - clock.now().getTime());
+    expect(Math.max(...waits)).toBeLessThanOrEqual(outboxConfig.maxDelayMs);
     stub.setMode('normal');
     stub.clearCalls();
-    clock.advance(RETRY_BUDGET_MS);
+    clock.advance(Math.max(...waits));
     await worker.drain();
 
     const delivered = await outboxRows(b.id);

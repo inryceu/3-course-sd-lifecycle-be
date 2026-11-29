@@ -4,16 +4,16 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '@/app.module';
 import { configureApp } from '@/app.setup';
-import { OUTBOX_CONFIG, OutboxConfig } from '@common/outbox/outbox.config';
 import { OutboxWorker } from '@common/outbox/outbox.worker';
-import { CardEntity } from '@/modules/boards/infrastructure/persistence/card.entity';
+import { SyncOutboxEntity } from '@common/outbox/infrastructure/persistence/sync-outbox.entity';
+import { JiraCommentSyncService } from '@/modules/jira-sync/application/jira-comment-sync.service';
 import { JiraConnectionEntity } from '@/modules/jira-sync/infrastructure/persistence/jira-connection.entity';
 import {
   SyncLogEntity,
   SyncStatus,
 } from '@/modules/jira-sync/infrastructure/persistence/sync-log.entity';
-import { SyncOutboxEntity } from '@common/outbox/infrastructure/persistence/sync-outbox.entity';
-import { JiraStub, JiraStatus, JiraTransition } from './support/jira-stub';
+import { JiraStub } from './support/jira-stub';
+import { ALL_STATUSES, DOING, makeTransition, TODO } from './support/fixtures';
 import { SeedContext, seedBoard, seedCard, waitFor, waitForCall } from './support/seed';
 import {
   bearer,
@@ -27,32 +27,10 @@ import {
 
 const CLOUD_ID = 'cloud-component-test';
 
-function makeStatus(id: string, name: string, key: string): JiraStatus {
-  return {
-    id,
-    name,
-    statusCategory: { id: key === 'done' ? 3 : key === 'indeterminate' ? 2 : 1, key, name: key },
-  };
-}
-
-const TODO = makeStatus('1', 'To Do', 'new');
-const DOING = makeStatus('3', 'In Progress', 'indeterminate');
-const DONE = makeStatus('9', 'Done', 'done');
-const ALL_STATUSES = [TODO, DOING, DONE];
-
-function makeTransition(to: JiraStatus): JiraTransition {
-  return {
-    id: `${to.id}1`,
-    name: `To ${to.name}`,
-    to,
-    hasScreen: false,
-    isGlobal: true,
-    isInitial: false,
-    isConditional: false,
-    isAvailable: true,
-  };
-}
-
+/**
+ * One happy path per flow over the real HTTP gateway. The business rules behind each flow
+ * (import mapping, duplicate/loop guards, notifications) are asserted in `test/jira-*.e2e-spec.ts`.
+ */
 describe('jira-sync pipeline (component, real gateway + stub)', () => {
   const stub = new JiraStub({ baseUrl: '', cloudId: CLOUD_ID });
   let app: INestApplication;
@@ -85,14 +63,14 @@ describe('jira-sync pipeline (component, real gateway + stub)', () => {
     return seeded.board;
   };
 
-  const linkedCard = async (boardId: string, columnId: string, issueKey?: string) => {
-    const key = issueKey ?? `PIPE-${++issueCounter}`;
+  const linkedCard = async (boardId: string, columnId: string) => {
+    const issueKey = `PIPE-${++issueCounter}`;
     const seeded = await seedCard(
       ctx,
       { board: { id: boardId } as BoardBody, projectKey: 'PIPE', cloudId: CLOUD_ID },
       columnId,
       `Card ${issueCounter}`,
-      key,
+      issueKey,
       String(10000 + issueCounter),
       TODO,
       ALL_STATUSES.map(makeTransition),
@@ -126,7 +104,6 @@ describe('jira-sync pipeline (component, real gateway + stub)', () => {
     });
 
   beforeAll(async () => {
-    process.env.OUTBOX_POLL_INTERVAL_SECONDS = '0';
     await stub.start();
     process.env.JIRA_AUTH_BASE_URL = stub.url;
     process.env.JIRA_API_BASE_URL = stub.url;
@@ -139,10 +116,6 @@ describe('jira-sync pipeline (component, real gateway + stub)', () => {
     server = app.getHttpServer();
     dataSource = app.get(DataSource);
     worker = app.get(OutboxWorker);
-
-    const outboxConfig = app.get<OutboxConfig>(OUTBOX_CONFIG);
-    console.log('Outbox config pollIntervalSeconds:', outboxConfig.pollIntervalSeconds);
-
     admin = await registerUser(app, 'pipeline-admin');
   });
 
@@ -152,12 +125,10 @@ describe('jira-sync pipeline (component, real gateway + stub)', () => {
     await stub.stop();
     delete process.env.JIRA_AUTH_BASE_URL;
     delete process.env.JIRA_API_BASE_URL;
-    delete process.env.OUTBOX_POLL_INTERVAL_SECONDS;
   });
 
   beforeEach(() => {
     stub.reset();
-    stub.setMode('normal');
     stub.seedProject({
       id: '10000',
       key: 'PIPE',
@@ -167,184 +138,100 @@ describe('jira-sync pipeline (component, real gateway + stub)', () => {
     issueCounter = 0;
   });
 
-  describe('jira-oauth-connection: OAuth connect via public API', () => {
-    it('jira-oauth-connection: connect -> tokens never appear in API responses', async () => {
-      stub.setMode('normal');
+  it('expired access token triggers a refresh, then the call goes out with the new token', async () => {
+    const b = await linkedBoard();
+    const { card, issueKey } = await linkedCard(b.id, b.columns[0].id);
 
-      const oauthBoard = await createBoard(app, admin, 'OAuth board');
-      const startResp = await request(server)
-        .get(`${PREFIX}/jira/oauth/start`)
-        .query({ boardId: oauthBoard.id })
-        .set(bearer(admin))
-        .expect(200);
-      expect(startResp.body).toHaveProperty('authorizeUrl');
-      expect(startResp.body.authorizeUrl).toContain(stub.url);
-      expect(startResp.body).not.toHaveProperty('access_token');
-      expect(startResp.body).not.toHaveProperty('refresh_token');
+    const connections = dataSource.getRepository(JiraConnectionEntity);
+    const conn = await connections.findOneOrFail({ where: { boardId: b.id } });
+    conn.expiresAt = new Date(Date.now() - 1000);
+    await connections.save(conn);
 
-      const state = new URL(startResp.body.authorizeUrl).searchParams.get('state');
-      if (!state) throw new Error('No state in OAuth URL');
+    await moveCard(admin, card.id, b.columns[1].id);
+    await worker.drain();
 
-      await request(server)
-        .get(`${PREFIX}/jira/oauth/callback`)
-        .query({ code: 'good-code', state })
-        .set(bearer(admin))
-        .expect(200);
+    const rows = await getOutboxRows(b.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('SENT');
 
-      const connResp = await request(server)
-        .get(`${PREFIX}/jira/connection`)
-        .query({ boardId: oauthBoard.id })
-        .set(bearer(admin))
-        .expect(200);
-      expect(connResp.body).toHaveProperty('connected', true);
-      expect(connResp.body).not.toHaveProperty('accessToken');
-      expect(connResp.body).not.toHaveProperty('refreshToken');
-    });
+    const refreshCalls = stub.findCalls(
+      (c) =>
+        c.path === '/oauth/token' &&
+        (c.body as Record<string, string>).grant_type === 'refresh_token',
+    );
+    expect(refreshCalls).toHaveLength(1);
+    expect(refreshCalls[0].body).toHaveProperty('refresh_token', 'refresh-from-stub');
+
+    const transitionCalls = stub.findCalls(
+      (c) => c.path.includes('/transitions') && c.method === 'POST',
+    );
+    expect(transitionCalls).toHaveLength(1);
+    expect(transitionCalls[0].headers.authorization).toBe('Bearer refreshed-access-token');
+    expect(stub.issues.get(issueKey)?.status.id).toBe(DOING.id);
   });
 
-  describe('jira-oauth-connection: Token refresh when access token expired', () => {
-    it('jira-oauth-connection: expired access token triggers refresh then retried call', async () => {
-      const b = await linkedBoard();
-      const { card, issueKey } = await linkedCard(b.id, b.columns[0].id);
+  it('move -> outbox worker sends one transition and logs it', async () => {
+    const b = await linkedBoard();
+    const { card } = await linkedCard(b.id, b.columns[0].id);
 
-      const conn = await dataSource
-        .getRepository(JiraConnectionEntity)
-        .findOne({ where: { boardId: b.id } });
-      expect(conn).toBeTruthy();
-      conn.expiresAt = new Date(Date.now() - 1000);
-      await dataSource.getRepository(JiraConnectionEntity).save(conn);
+    await moveCard(admin, card.id, b.columns[1].id);
+    await worker.drain();
 
-      await moveCard(admin, card.id, b.columns[1].id);
-      await worker.drain();
+    const queued = await getOutboxRows(b.id);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].status).toBe('SENT');
 
-      const rows = await getOutboxRows(b.id);
-      expect(rows).toHaveLength(1);
-      expect(rows[0].status).toBe('SENT');
+    const transitionCalls = stub.findCalls(
+      (c) => c.path.includes('/transitions') && c.method === 'POST',
+    );
+    expect(transitionCalls).toHaveLength(1);
+    expect(transitionCalls[0].body).toHaveProperty('transition.id', makeTransition(DOING).id);
 
-      const tokenCalls = stub.findCalls(
-        (c) =>
-          c.path === '/oauth/token' &&
-          c.body &&
-          (c.body as Record<string, string>).grant_type === 'refresh_token',
-      );
-      expect(tokenCalls.length).toBeGreaterThanOrEqual(1);
-      expect(tokenCalls[0].body).toHaveProperty('refresh_token', 'refresh-from-stub');
-
-      const transitionCalls = stub.findCalls(
-        (c) => c.path.includes('/transitions') && c.method === 'POST',
-      );
-      expect(transitionCalls.length).toBe(1);
-      expect(stub.issues.get(issueKey)?.status.id).toBe(DOING.id);
-    });
+    const sentLog = (await getSyncLogs(card.id)).find((l) => l.status === SyncStatus.SUCCESS);
+    expect(sentLog?.payload).toHaveProperty('outcome', 'transitioned');
   });
 
-  describe('jira-issue-import: Link project, map statuses, import issues', () => {
-    it('jira-issue-import: import N issues -> cards in mapped columns; re-import creates no duplicates', async () => {
-      const b = await linkedBoard();
-      stub.seedIssue({
-        id: '10002',
-        key: 'PIPE-2',
-        summary: 'Import issue 2',
-        status: DOING,
-        assignee: null,
-        reporter: { accountId: 'stub-user', displayName: 'Stub User', active: true },
-        created: new Date().toISOString(),
-        updated: new Date().toISOString(),
-      });
-      stub.seedTransitions('PIPE-2', ALL_STATUSES.map(makeTransition));
+  it('comment -> one comment POST on the stub, logged with the Jira comment id', async () => {
+    const b = await linkedBoard();
+    const { card } = await linkedCard(b.id, b.columns[0].id);
 
-      const importResp = await request(server)
-        .post(`${PREFIX}/jira/import`)
-        .set(bearer(admin))
-        .send({ boardId: b.id, projectKey: 'PIPE' })
-        .expect(200);
-      expect(importResp.body.imported).toBeGreaterThanOrEqual(1);
-
-      const cardsAfterImport = await dataSource
-        .getRepository(CardEntity)
-        .find({ where: { boardId: b.id } });
-      const initialCount = cardsAfterImport.length;
-
-      const importResp2 = await request(server)
-        .post(`${PREFIX}/jira/import`)
-        .set(bearer(admin))
-        .send({ boardId: b.id, projectKey: 'PIPE' })
-        .expect(200);
-      expect(importResp2.body.imported).toBe(0);
-
-      const cardsAfterReimport = await dataSource
-        .getRepository(CardEntity)
-        .find({ where: { boardId: b.id } });
-      expect(cardsAfterReimport.length).toBe(initialCount);
-    });
-  });
-
-  describe('jira-status-sync: User moves a synced card', () => {
-    it('jira-status-sync: move -> OutboxWorker processes transition', async () => {
-      const b = await linkedBoard();
-      const { card } = await linkedCard(b.id, b.columns[0].id);
-
-      await moveCard(admin, card.id, b.columns[1].id);
-      await worker.drain();
-
-      const queued = await getOutboxRows(b.id);
-      expect(queued).toHaveLength(1);
-      expect(queued[0].status).toBe('SENT');
-
-      const transitionCalls = stub.findCalls(
-        (c) => c.path.includes('/transitions') && c.method === 'POST',
-      );
-      expect(transitionCalls.length).toBe(1);
-      expect(transitionCalls[0].body).toHaveProperty('transition.id', makeTransition(DOING).id);
-
+    await addComment(admin, card.id, 'Hello from BoardSync');
+    await waitForCall(stub, (c) => c.path.includes('/comment') && c.method === 'POST', 5000);
+    await waitFor(async () => {
       const logs = await getSyncLogs(card.id);
-      const sentLog = logs.find((l) => l.status === SyncStatus.SUCCESS);
-      expect(sentLog).toBeTruthy();
-      expect(sentLog.payload).toHaveProperty('outcome', 'transitioned');
-    });
+      return logs.some((l) => l.status === SyncStatus.SUCCESS);
+    }, 5000);
+
+    const commentCalls = stub.findCalls((c) => c.path.includes('/comment') && c.method === 'POST');
+    expect(commentCalls).toHaveLength(1);
+    expect(commentCalls[0].body).toHaveProperty('body');
+
+    const successLog = (await getSyncLogs(card.id)).find((l) => l.status === SyncStatus.SUCCESS);
+    expect(successLog?.payload).toHaveProperty('jiraCommentId');
   });
 
-  describe('jira-comment-sync: User comments on a synced card', () => {
-    it('jira-comment-sync: comment -> one comment POST on the stub', async () => {
-      const b = await linkedBoard();
-      const { card } = await linkedCard(b.id, b.columns[0].id);
+  it('comment on an unlinked card -> no stub call, checked after the deferred mirror finished', async () => {
+    const b = await createBoard(app, admin, 'Unlinked board');
+    const card = await createCard(app, admin, b.columns[0].id, 'Unlinked card');
 
-      await addComment(admin, card.id, 'Hello from BoardSync');
-      await waitForCall(stub, (c) => c.path.includes('/comment') && c.method === 'POST', 5000);
-      await waitFor(async () => {
-        const logs = await getSyncLogs(card.id);
-        return logs.some((l) => l.status === SyncStatus.SUCCESS);
-      }, 5000);
-
-      const commentCalls = stub.findCalls(
-        (c) => c.path.includes('/comment') && c.method === 'POST',
-      );
-      expect(commentCalls.length).toBe(1);
-      expect(commentCalls[0].body).toHaveProperty('body');
-
-      const logs = await getSyncLogs(card.id);
-      const successLog = logs.find((l) => l.status === SyncStatus.SUCCESS);
-      expect(successLog).toBeTruthy();
-      expect(successLog.payload).toHaveProperty('jiraCommentId');
+    // The mirror runs detached from the request; await the very promise the listener started.
+    const service = app.get(JiraCommentSyncService);
+    const original = service.syncComment.bind(service);
+    const started: Array<Promise<unknown>> = [];
+    const spy = jest.spyOn(service, 'syncComment').mockImplementation((event) => {
+      const run = original(event);
+      started.push(run);
+      return run;
     });
-  });
-
-  describe('jira-comment-sync: Card without Jira link', () => {
-    it('jira-comment-sync: unlinked card -> zero stub calls', async () => {
-      const b = await createBoard(app, admin, 'Unlinked board');
-      const card = await createCard(app, admin, b.columns[0].id, 'Unlinked card');
-
+    try {
       await addComment(admin, card.id, 'No Jira link');
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitFor(() => started.length === 1, 2000);
+      await Promise.all(started);
+    } finally {
+      spy.mockRestore();
+    }
 
-      const logs = await getSyncLogs(card.id);
-      expect(logs).toHaveLength(0);
-
-      const allCalls = stub.findCalls();
-      const commentCalls = allCalls.filter(
-        (c) => c.path.includes('/comment') && c.method === 'POST',
-      );
-      expect(commentCalls.length).toBe(0);
-    });
+    expect(await getSyncLogs(card.id)).toHaveLength(0);
+    expect(stub.findCalls()).toHaveLength(0);
   });
 });
