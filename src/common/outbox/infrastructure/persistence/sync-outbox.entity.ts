@@ -7,8 +7,8 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-/** Operations the outbox can carry. Only `TRANSITION_ISSUE` is registered in T-35. */
-export type OutboxOperation = 'TRANSITION_ISSUE';
+/** Operations the outbox can carry: card moves (T-35) and comment mirrors (KAN-69). */
+export type OutboxOperation = 'TRANSITION_ISSUE' | 'ADD_COMMENT';
 
 /**
  * Lifecycle of one outbound intent:
@@ -37,7 +37,7 @@ export const OUTBOX_STATUSES: readonly OutboxStatus[] = ['PENDING', 'IN_PROGRESS
 @Index('UQ_sync_outbox_sequence', ['sequence'], { unique: true })
 @Index('UQ_sync_outbox_card_operation_pending', ['cardId', 'operation'], {
   unique: true,
-  where: "status = 'PENDING'",
+  where: "status = 'PENDING' AND operation = 'TRANSITION_ISSUE'",
 })
 @Index('UQ_sync_outbox_card_in_progress', ['cardId'], {
   unique: true,

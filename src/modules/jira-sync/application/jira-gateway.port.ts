@@ -283,6 +283,8 @@ export interface GetCommentsInput {
   readonly orderBy?: string;
   /** Optional Jira response expansion. */
   readonly expand?: string;
+  /** Optional per-call budget, capped by the client's configured budget. */
+  readonly timeBudgetMs?: number;
 }
 
 /** One page of issue comments. */

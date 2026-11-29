@@ -1,9 +1,7 @@
-import { Logger } from '@nestjs/common';
 import { CommentSnapshot, DomainEventOf } from '../../../common/events/domain-events';
 import { JiraCommentSyncListener } from './jira-comment-sync.listener';
-import { JiraCommentSyncService } from './jira-comment-sync.service';
 
-function makeEvent(options: { origin?: 'user' | 'jira' } = {}): DomainEventOf<'card.commented'> {
+function makeEvent(origin: 'user' | 'jira'): DomainEventOf<'card.commented'> {
   const payload: CommentSnapshot = {
     id: 'comment-1',
     cardId: 'card-1',
@@ -16,53 +14,22 @@ function makeEvent(options: { origin?: 'user' | 'jira' } = {}): DomainEventOf<'c
     type: 'card.commented',
     boardId: 'board-1',
     actorId: 'user-1',
-    origin: options.origin ?? 'user',
+    origin,
     occurredAt: new Date().toISOString(),
     payload,
   };
 }
 
-function setup(result: Promise<void> = Promise.resolve()) {
-  const sync = {
-    syncComment: jest.fn().mockReturnValue(result),
-  } as unknown as jest.Mocked<JiraCommentSyncService>;
-  const listener = new JiraCommentSyncListener(sync);
-  return { listener, sync };
-}
-
 describe('JiraCommentSyncListener', () => {
-  let errorSpy: jest.SpyInstance;
-
-  beforeEach(() => {
-    errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  it('wakes the outbox worker for a user comment', () => {
+    const worker = { kick: jest.fn() };
+    new JiraCommentSyncListener(worker as never).onCardCommented(makeEvent('user'));
+    expect(worker.kick).toHaveBeenCalledTimes(1);
   });
 
-  afterEach(() => jest.restoreAllMocks());
-
-  it('starts the service without awaiting it', () => {
-    let resolve: () => void = () => undefined;
-    const pending = new Promise<void>((done) => {
-      resolve = done;
-    });
-    const { listener, sync } = setup(pending);
-    const event = makeEvent();
-
-    const result = listener.onCardCommented(event);
-
-    expect(result).toBeUndefined();
-    expect(sync.syncComment).toHaveBeenCalledWith(event);
-    resolve();
-  });
-
-  it('logs unexpected service rejections', async () => {
-    const { listener } = setup(Promise.reject(new Error('log write failed')));
-
-    listener.onCardCommented(makeEvent());
-    await Promise.resolve();
-
-    expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('log write failed'),
-      expect.anything(),
-    );
+  it('ignores Jira-originated comments', () => {
+    const worker = { kick: jest.fn() };
+    new JiraCommentSyncListener(worker as never).onCardCommented(makeEvent('jira'));
+    expect(worker.kick).not.toHaveBeenCalled();
   });
 });
