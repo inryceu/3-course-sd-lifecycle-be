@@ -122,20 +122,22 @@ services:
           memory: 64M
 
   # ---------------------------------------------------------------------------
-  # PostgreSQL Backup (Daily pg_dump at 3 am Europe/Kyiv, 7-day retention)
+  # PostgreSQL backup: pg_dump -Fc daily at 03:00 Europe/Kyiv, 7-day retention.
+  # Manual run: docker compose exec backup db-backup.sh  (docs/runbooks/db-restore.md)
   # ---------------------------------------------------------------------------
   backup:
-    image: postgres:16-alpine
+    build:
+      context: .
+      dockerfile: docker/backup/Dockerfile
     container_name: boardsync-backup-prod
     environment:
-      - PGPASSWORD_FILE=/run/secrets/db_password
-      - TZ=Europe/Kyiv
-    command: >
-      sh -c "
-        apk add --no-cache tzdata cron &&
-        echo '0 3 * * * pg_dump -h postgres -U boardsync boardsync_prod | gzip > /backups/boardsync-boardsync_prod-\$(date +\\%Y-\\%m-\\%d_\\%H-\\%M).sql.gz && find /backups -name \"*.sql.gz\" -mtime +7 -delete' | crontab - &&
-        crond -f -l 8
-      "
+      TZ: Europe/Kyiv
+      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-0 3 * * *}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      PGHOST: postgres
+      PGUSER: boardsync
+      PGDATABASE: boardsync_prod
+      DB_PASSWORD_FILE: /run/secrets/db_password
     secrets:
       - db_password
     volumes:
@@ -145,6 +147,13 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      # Healthy only if a backup succeeded in the last 26 h; "starting" until the first one.
+      test: ["CMD-SHELL", "[ -n \"$$(find /backups/.last-success -mmin -1560 2>/dev/null)\" ]"]
+      interval: 1h
+      timeout: 10s
+      retries: 1
+      start_period: 26h
     restart: always
 
 # -----------------------------------------------------------------------------

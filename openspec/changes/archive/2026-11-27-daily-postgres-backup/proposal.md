@@ -6,10 +6,10 @@ BoardSync runs PostgreSQL in three Docker Compose stacks (dev, full local, prod)
 
 ## What Changes
 
-- Add a `backup` service (image `postgres:16-alpine`) to `docker-compose.yml`, `docker-compose.full.yml`, and `docker-compose.prod.yml`, each with a named volume mounted at `/backups`.
-- Each backup container runs `pg_dump` daily at 3 am Europe/Kyiv, producing a dated gzip file (`boardsync-<db>-YYYY-MM-DD_HH-MM.sql.gz`) and cleaning up files older than 7 days with `find -mtime +7`.
-- Pass stack-specific credentials to the backup container: dev uses `PGPASSWORD=postgres`; full stack uses `PGPASSWORD=${DATABASE_PASSWORD:?}` from `.env.full`; prod mounts the `db_password` Docker secret and uses `PGPASSWORD_FILE=/run/secrets/db_password`.
-- Add `docs/runbooks/db-restore.md` with step-by-step instructions to restore a dump onto an empty database, per stack.
+- Add a `backup` service (small image from `docker/backup/Dockerfile`, based on `postgres:16-alpine`) to `docker-compose.yml`, `docker-compose.full.yml`, and `docker-compose.prod.yml`, each with a named volume mounted at `/backups`.
+- Each backup container runs `pg_dump` daily at 3 am Europe/Kyiv, producing a dated custom-format dump (`boardsync-YYYYmmdd-HHMMSS.dump`) and cleaning up files older than 7 days.
+- Pass stack-specific credentials to the backup container: dev uses `PGPASSWORD=postgres`; full stack uses `PGPASSWORD=${DATABASE_PASSWORD:?}` from `.env.full`; prod mounts the `db_password` Docker secret and the scripts read it at run time (`DB_PASSWORD_FILE`).
+- Add `docs/runbooks/db-restore.md` with step-by-step instructions per stack, plus `scripts/db-backup.sh` and `scripts/db-restore.sh`.
 
 ## Capabilities
 

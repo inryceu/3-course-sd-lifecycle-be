@@ -1,159 +1,127 @@
-# Database Restore Runbook
+# Database backup and restore runbook
 
-Restores a BoardSync PostgreSQL backup onto an empty database, per Compose stack.
-Backups are produced by the `backup` service in each stack (daily `pg_dump` at 3 am Europe/Kyiv, dated gzip filenames, 7-day retention).
+Every Compose stack (dev, full, prod) has a `backup` service. It runs `scripts/db-backup.sh` from cron and holds `scripts/db-restore.sh` for restores. Both scripts are baked into the image built from `docker/backup/Dockerfile` (Postgres 16 client plus `tzdata`; nothing is downloaded at container start).
 
-## Prerequisites
+## How backups work
 
-- The stack is running (`docker compose up -d`) so the `postgres` service is reachable on its internal network.
-- You have a backup file produced by the stack's `backup` service, e.g. `boardsync-boardsync_dev-2026-11-27_03-00.sql.gz`.
-- The `psql` client is available on your machine, or you run restore commands inside the stack's `postgres` container via `docker compose exec`.
+| | |
+|---|---|
+| Schedule | daily at **03:00 Europe/Kyiv** (`crond` with `TZ=Europe/Kyiv`; override with `BACKUP_SCHEDULE`, a cron expression, e.g. `BACKUP_SCHEDULE="*/5 * * * *"`) |
+| Format | `pg_dump -Fc --no-owner --no-acl` (custom format, restorable with any role, selective restore possible) |
+| File | `/backups/boardsync-YYYYmmdd-HHMMSS.dump` in the stack's backup volume |
+| Atomic | dumped to a hidden `.tmp` file, checked (`pg_restore --list`, size > 0), then renamed; a failed dump never leaves a `boardsync-*.dump` behind |
+| Retention | after a **successful** dump, `boardsync-*.dump` files older than `BACKUP_RETENTION_DAYS` (default 7) days are deleted. A failed run deletes nothing |
+| Failure | the script logs `db-backup: FAILED: ...` and exits non-zero (visible in `docker compose logs backup`) |
+| Monitoring | on success the script touches `/backups/.last-success`. The container healthcheck fails if that file is older than 26 h, so `docker compose ps` shows `backup` as `unhealthy` after a missed day (it shows `starting` until the first successful backup) |
 
-## Connection details per stack
+| Stack | Compose file | Database / user | Password source | Backup volume |
+|---|---|---|---|---|
+| Dev | `docker-compose.yml` | `boardsync_dev` / `postgres` | `PGPASSWORD=postgres` (env) | `boardsync-postgres-dev-backups` |
+| Full | `docker-compose.full.yml` | `boardsync` / `boardsync` | `DATABASE_PASSWORD` from `.env.full` | `boardsync-full-backups` |
+| Prod | `docker-compose.prod.yml` | `boardsync_prod` / `boardsync` | Docker secret `db_password`, read by the script at run time (never echoed) | `boardsync-postgres-prod-backups` |
 
-| Stack | Compose file | Database | User | Password source | Network |
-|-------|-------------|----------|------|-----------------|---------|
-| Dev | `docker-compose.yml` | `boardsync_dev` | `postgres` | `postgres` (plain env) | `boardsync_dev_network` |
-| Full local | `docker-compose.full.yml` | `boardsync` | `boardsync` | `DATABASE_PASSWORD` from `.env.full` | `boardsync_full` |
-| Prod | `docker-compose.prod.yml` | `boardsync_prod` | `boardsync` | Docker secret `db_password` | `boardsync_prod_network` |
-
-## Restore procedure
-
-### Step 1 — Stop the backend (recommended)
-
-Prevents writes during the restore.
-
-```bash
-# Dev
-docker compose -f docker-compose.yml stop backend
-
-# Full local
-docker compose --env-file .env.full -f docker-compose.full.yml stop backend
-
-# Prod
-docker compose -f docker-compose.prod.yml stop backend
-```
-
-### Step 2 — Locate the backup file
-
-Backups live in each stack's named backup volume. To list them:
+Commands below use `COMPOSE` as a stand-in; pick one per stack (run them from the repository root):
 
 ```bash
-# Dev
-docker run --rm -v boardsync_postgres_dev_backups:/backups:ro alpine ls -la /backups
-
-# Full local
-docker run --rm -v boardsync-full-backups:/backups:ro alpine ls -la /backups
-
-# Prod
-docker run --rm -v boardsync_postgres_prod_backups:/backups:ro alpine ls -la /backups
+COMPOSE="docker compose -f docker-compose.yml"                                    # dev
+COMPOSE="docker compose --env-file .env.full -f docker-compose.full.yml"          # full
+COMPOSE="docker compose -f docker-compose.prod.yml"                               # prod
 ```
 
-Copy the file you want to restore onto your host (or note its name for in-container restore):
+## Start the backup service
 
 ```bash
-# Dev
-docker run --rm -v boardsync_postgres_dev_backups:/backups:ro alpine cat /backups/<file>.sql.gz > <file>.sql.gz
+$COMPOSE up -d --build backup      # also starts postgres; part of the normal `up`
+$COMPOSE logs backup               # shows "schedule '0 3 * * *' TZ=Europe/Kyiv, retention 7 days"
 ```
 
-### Step 3 — Restore onto an empty database
-
-Restore into the stack's `postgres` service container so it uses the internal network and credentials.
-
-**Dev:**
+## Run a backup now (manual trigger)
 
 ```bash
-gunzip -c <file>.sql.gz | \
-  docker compose -f docker-compose.yml exec -T postgres \
-    psql -U postgres -d boardsync_dev
+$COMPOSE exec backup db-backup.sh
+$COMPOSE exec backup ls -la /backups
 ```
 
-**Full local:**
+Exit code 0 and a `db-backup: ok: /backups/boardsync-...dump` line mean the dump was written and verified.
+
+## Check a backup
 
 ```bash
-gunzip -c <file>.sql.gz | \
-  docker compose --env-file .env.full -f docker-compose.full.yml exec -T postgres \
-    PGPASSWORD="${DATABASE_PASSWORD}" psql -U boardsync -d boardsync
+$COMPOSE exec backup sh -c 'pg_restore --list "$(ls -1t /backups/boardsync-*.dump | head -n 1)" | head -30'
+$COMPOSE ps backup                 # STATUS: healthy = a backup succeeded in the last 26 h
 ```
 
-**Prod:**
+## Restore
+
+`db-restore.sh` **drops and recreates the configured database** (`boardsync_dev` / `boardsync` / `boardsync_prod`), then loads the dump. It refuses to run without `--yes` (or `CONFIRM=yes`). It terminates other connections first (`pg_terminate_backend`, then `DROP DATABASE ... WITH (FORCE)`), restores with `pg_restore --clean --if-exists --no-owner --exit-on-error`, and stops at the first error. It also works when the database does not exist yet (empty volume).
+
+1. Stop the backend so nothing writes or reconnects during the restore (the script would otherwise kick its connections, and the app only reconnects through its pool retries):
+
+   ```bash
+   $COMPOSE stop backend            # prod: also `stop nginx` if you want a clean 502 instead of errors
+   ```
+
+2. Pick the backup (default is the newest):
+
+   ```bash
+   $COMPOSE exec backup ls -1t /backups
+   ```
+
+3. Restore:
+
+   ```bash
+   $COMPOSE exec backup db-restore.sh --yes                                 # newest dump
+   $COMPOSE exec backup db-restore.sh --yes /backups/boardsync-20261129-030000.dump
+   ```
+
+   Without `--yes` the script prints `refusing to drop database ...` and exits 1 without touching anything.
+
+4. Verify and restart:
+
+   ```bash
+   $COMPOSE exec postgres psql -U <user> -d <database> -c '\dt'            # dev: postgres/boardsync_dev; full: boardsync/boardsync; prod: boardsync/boardsync_prod
+   $COMPOSE start backend
+   $COMPOSE ps                      # backend should become healthy; /api/v1/health/ready confirms the schema
+   ```
+
+   (The `postgres` container accepts the superuser over its local socket without a password.)
+
+### Restore onto a new, empty environment
+
+Bring the stack up (`$COMPOSE up -d postgres backup`), copy the dump into the backup volume (for example `docker cp my.dump <backup-container>:/backups/boardsync-restore.dump`), then run step 3 with that path. The script creates the database if needed.
+
+### Restore from a machine without the stack
 
 ```bash
-gunzip -c <file>.sql.gz | \
-  docker compose -f docker-compose.prod.yml exec -T postgres \
-    PGPASSWORD_FILE=/run/secrets/db_password psql -U boardsync -d boardsync_prod
+docker run --rm -v <backup-volume>:/backups:ro -v "$PWD:/out" alpine cp /backups/<file>.dump /out/
+pg_restore --clean --if-exists --no-owner --exit-on-error -d "<connection string>" <file>.dump
 ```
 
-If the target database already contains data and you want a truly empty restore, drop and recreate it first (this terminates existing connections):
+## Failure handling
 
-```bash
-# Dev example
-docker compose -f docker-compose.yml exec postgres \
-  psql -U postgres -d postgres -c "DROP DATABASE boardsync_dev;"
-docker compose -f docker-compose.yml exec postgres \
-  psql -U postgres -d postgres -c "CREATE DATABASE boardsync_dev;"
-```
-
-Then re-run the restore command above against the fresh database.
-
-### Step 4 — Verify
-
-Check that tables were restored:
-
-```bash
-# Dev
-docker compose -f docker-compose.yml exec postgres \
-  psql -U postgres -d boardsync_dev -c "\dt"
-```
-
-Or check a specific table count, e.g. `boards` or `cards`.
-
-### Step 5 — Restart the backend
-
-```bash
-# Dev
-docker compose -f docker-compose.yml start backend
-
-# Full local
-docker compose --env-file .env.full -f docker-compose.full.yml start backend
-
-# Prod
-docker compose -f docker-compose.prod.yml start backend
-```
-
-### Step 6 — Verify the stack is healthy
-
-```bash
-# Dev
-docker compose -f docker-compose.yml ps
-
-# Full local
-docker compose --env-file .env.full -f docker-compose.full.yml ps
-
-# Prod
-docker compose -f docker-compose.prod.yml ps
-```
-
-All services should report `healthy` or `running`. The backend healthcheck (`/api/v1/health` or `/api/v1/health/ready`) confirms the database is reachable and the schema is intact.
+| Symptom | Meaning / action |
+|---|---|
+| `docker compose ps` shows `backup` unhealthy | no successful backup for more than 26 h; read `$COMPOSE logs backup` for the last `FAILED:` line (wrong password, Postgres down, volume full) and run a manual backup |
+| `FAILED: pg_dump ... password authentication failed` | the password changed; for prod update `secrets/db_password.txt`, for dev/full the env value, then recreate the backup service |
+| Backup volume full | `boardsync-*.dump` files are retained for `BACKUP_RETENTION_DAYS`; lower it or enlarge the disk |
 
 ## Notes
 
-- Backups are gzip-compressed SQL dumps produced by `pg_dump`. They contain `CREATE TABLE`, `COPY`, and `ALTER TABLE` statements; no `CREATE DATABASE` is included, so restore into an existing database.
-- The backup volume survives container restarts but is removed if you run `docker compose down -v`. Back up the volume contents off-host if you need longer retention than 7 days.
-- The full-stack backup service requires `--env-file .env.full`; without it, `${DATABASE_PASSWORD:?}` fails fast with a clear Compose error.
+- Backups live in a named Docker volume on the same host as the database. `docker compose down -v` deletes them with the data; copy dumps off the host for real disaster recovery.
+- Only `boardsync-*.dump` files are ever deleted by retention. The `.last-success` marker and any other files in the volume are left alone.
+- Dates in file names use the container timezone (Europe/Kyiv).
 
-## Verification Record
+## Verification record
 
-Restored onto an empty database and verified locally on 2026-11-27:
+Verified on 2026-11-29 in isolated Compose projects with throwaway credentials (dev with a sentinel table; prod and full with the real backend schema; see the PR for the transcript):
 
-| Step | Stack | Result |
-|------|-------|--------|
-| Start postgres on empty volume | Dev (`docker-compose.yml`) | ✅ Healthy |
-| Insert test data (3 rows in `boards`) | Dev | ✅ 3 rows inserted |
-| Take `pg_dump` + gzip backup | Dev | ✅ Dump contains `CREATE TABLE`, `COPY 3`, `ALTER TABLE` |
-| Drop and recreate empty database | Dev | ✅ Database recreated |
-| Restore from gzip dump via `psql` | Dev | ✅ `COPY 3` rows restored |
-| Verify data integrity (`SELECT count(*)`) | Dev | ✅ 3 rows match original (Board A, Board B, Board C) |
-
-**Outcome:** Backup → wipe → restore cycle verified successfully on the dev stack. The same procedure applies to the full and prod stacks using their respective credentials and compose files (see the per-stack commands above).
-
+| Check | Result |
+|---|---|
+| `backup` container starts and `crond` runs, no network access needed at start | pass (dev, full, prod) |
+| Manual `db-backup.sh`: `.dump` written, `pg_restore --list` lists the tables, healthcheck passes | pass |
+| Cron fires at the configured time in `Europe/Kyiv` | pass |
+| Wrong password: non-zero exit, `FAILED:` log line, no new file, aged files kept, healthcheck fails once the marker is older than 26 h | pass |
+| Retention: files older than 7 days removed only after a successful run; 6 d 23 h file and other file types kept | pass |
+| `db-restore.sh` without `--yes` refuses | pass |
+| `db-restore.sh --yes` while another session is open: session terminated, data restored | pass |
+| Restore onto a missing database / empty volume | pass |

@@ -8,8 +8,8 @@ BoardSync runs PostgreSQL in three Compose stacks (dev, full local, prod), each 
 
 **Goals:**
 - A `backup` service added to all three Compose stacks
-- Daily `pg_dump` at 3 am Europe/Kyiv with dated gzip filenames
-- 7-day retention via `find -mtime +7` cleanup
+- Daily `pg_dump` at 3 am Europe/Kyiv with dated custom-format (`-Fc`) dump files
+- 7-day retention (`find -mmin +10080`), only after a verified successful dump
 - Step-by-step restore runbook (`docs/runbooks/db-restore.md`) for restoring onto an empty database
 
 **Non-Goals:**
@@ -20,13 +20,13 @@ BoardSync runs PostgreSQL in three Compose stacks (dev, full local, prod), each 
 
 ## Decisions
 
-1. **Backup image: `postgres:16-alpine`** — matches the database image exactly, ships `pg_dump`, `psql`, `pg_isready`, and `crond` out of the box, and keeps the stack on a single image family. Alternative: a minimal `postgresql-client` image was considered but adds a second image to build and maintain for one backup job.
+1. **Backup image: `postgres:16-alpine`** — matches the database image exactly, ships `pg_dump`, `pg_restore`, `psql` and busybox `crond` (there is no Alpine package named `cron`). A tiny `docker/backup/Dockerfile` bakes in `tzdata` and the scripts so nothing is installed at container start.
 
-2. **Schedule via `crond` inside the backup container, `TZ=Europe/Kyiv`, `0 3 * * *`** — no new Node.js dependency (the project avoids adding dependencies for a single scheduled job, as seen in the deadline-reminders design which rejected `@nestjs/schedule`). `tzdata` is installed via `apk add --no-cache tzdata` so `TZ=Europe/Kyiv` resolves correctly across DST.
+2. **Schedule via `crond` inside the backup container, `TZ=Europe/Kyiv`, `0 3 * * *`** — no new Node.js dependency (the project avoids adding dependencies for a single scheduled job, as seen in the deadline-reminders design which rejected `@nestjs/schedule`). `tzdata` is baked into the image at build time so `TZ=Europe/Kyiv` resolves correctly across DST.
 
-3. **Dated filenames with `find -mtime +7` cleanup** — simpler than fixed rotation and matches the confirmed requirement. Files older than 7 days are deleted after each dump.
+3. **`scripts/db-backup.sh`: dump to a temp file, verify, `mv`, then retention** — `pg_dump -f` (no pipe, so its exit status is not masked), `pg_restore --list` and a size check before the rename; retention uses `-mmin` so "7 days" is exact and never runs after a failure. A `.last-success` marker drives a 26 h healthcheck.
 
-4. **Credentials passed per stack** — dev: `PGPASSWORD=postgres`; full stack: `PGPASSWORD=${DATABASE_PASSWORD:?}` (fail fast if `.env.full` is missing, consistent with the stack's existing secret handling); prod: `PGPASSWORD_FILE=/run/secrets/db_password` with the `db_password` secret granted to the backup service.
+4. **Credentials passed per stack** — dev: `PGPASSWORD=postgres`; full stack: `PGPASSWORD=${DATABASE_PASSWORD:?}` (fail fast if `.env.full` is missing); prod: `DB_PASSWORD_FILE=/run/secrets/db_password`, which the scripts read into `PGPASSWORD` at run time (libpq ignores `PGPASSWORD_FILE`).
 
 5. **Named backup volume per stack** — `boardsync_postgres_dev_backups`, `boardsync-full-backups`, `boardsync_postgres_prod_backups`, each mounted at `/backups`. Keeps backups co-located with their stack and survives container restarts.
 
