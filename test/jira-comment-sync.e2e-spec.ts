@@ -7,8 +7,10 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 import { createEvent } from '../src/common/events';
 import { OUTBOX_CLOCK, OUTBOX_CONFIG, loadOutboxConfig } from '../src/common/outbox/outbox.config';
+import { OutboxService } from '../src/common/outbox/outbox.service';
 import { OutboxWorker } from '../src/common/outbox/outbox.worker';
 import { BoardEntity } from '../src/modules/boards/infrastructure/persistence/board.entity';
+import { CommentsService } from '../src/modules/boards/application/comments.service';
 import { CardEntity } from '../src/modules/boards/infrastructure/persistence/card.entity';
 import {
   AddCommentInput,
@@ -311,6 +313,47 @@ describe('Jira comment sync through the outbox (e2e)', () => {
       payload: { attempt: 2, outcome: 'already-posted', jiraCommentId: expect.any(String) },
     });
     expect(await syncedFlag(card.id, comment.id)).toBe(true);
+  });
+
+  it('does not post a second copy when an Admin requeues a dead row whose POST had landed', async () => {
+    const { card, issueKey } = await linkedCard();
+    jira.landThenTimeout = true;
+    await postComment(admin, card.id, 'landed then dead').expect(201);
+    await step(0);
+
+    const [row] = await outboxFor(card.id);
+    await dataSource.query(
+      `UPDATE sync_outbox SET status = 'DEAD', dead_at = now(), locked_at = NULL, locked_by = NULL
+        WHERE id = $1`,
+      [row.id],
+    );
+    await app.get(OutboxService).requeue(row.id, new Date(clock));
+    expect((await outboxFor(card.id))[0]).toMatchObject({ status: 'PENDING', attempts: 0 });
+
+    jira.landThenTimeout = false;
+    await step();
+
+    expect(jira.bodiesOn(issueKey)).toEqual([body('landed then dead')]);
+    expect((await outboxFor(card.id))[0].status).toBe('SENT');
+  });
+
+  it('saves no comment when its outbox row cannot be written (one transaction)', async () => {
+    const { card } = await linkedCard();
+    const spy = jest
+      .spyOn(app.get(OutboxService), 'enqueue')
+      .mockRejectedValueOnce(new Error('outbox down'));
+
+    await expect(app.get(CommentsService).create(admin.id, card.id, 'atomic')).rejects.toThrow(
+      'outbox down',
+    );
+    spy.mockRestore();
+
+    const response = await request(server)
+      .get(`${PREFIX}/cards/${card.id}/comments`)
+      .set(bearer(admin))
+      .expect(200);
+    expect((response.body as { items: CommentView[] }).items).toHaveLength(0);
+    await expect(outboxFor(card.id)).resolves.toHaveLength(0);
   });
 
   it('posts a repeated text again when the earlier Jira comment belongs to another comment', async () => {

@@ -241,6 +241,26 @@ describe('Outbox core (e2e)', () => {
       expect(row.attempts).toBe(1);
     });
 
+    it('a comment and a move of one card are claimed one at a time, in the order made', async () => {
+      const card = randomUUID();
+      const first = await comment(card, 'c1');
+      const move = await service.enqueue(ds.manager, {
+        operation: 'TRANSITION_ISSUE',
+        boardId,
+        cardId: card,
+        payload: { targetColumnId: 'a' },
+      });
+      const last = await comment(card, 'c2');
+      const order: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const [row] = await service.claim('A', 10);
+        expect(await service.claim('B', 10)).toHaveLength(0);
+        order.push(row.id);
+        await service.complete(row.id, 'A', null);
+      }
+      expect(order).toEqual([first.id, move.id, last.id]);
+    });
+
     it('requeue does not merge a later comment into the dead one', async () => {
       const card = randomUUID();
       const dead = await insert(card, 'ADD_COMMENT', 'DEAD', { payload: { commentId: 'c1' } });
