@@ -246,6 +246,17 @@ describe('JiraStatusSyncOutboxHandler', () => {
       expect(conflicts.record).toHaveBeenCalledWith(lost);
     });
 
+    it("sends an admin's conflict resolution even though the Jira change is within the window", async () => {
+      conflicts.noteBoardMove.mockResolvedValue(lost);
+      const result = await handler.handle(row({ resolvesConflictId: 'conflict-1' }), ctx());
+      expect(result).toMatchObject({ status: 'SENT', result: { outcome: 'transitioned' } });
+      expect(conflicts.noteBoardMove).toHaveBeenCalled();
+      // Only a Jira change made after the resolution (window 0) may still win.
+      expect(conflicts.overtakenBy).toHaveBeenCalledWith(expect.anything(), expect.anything(), 0);
+      expect(conflicts.record).not.toHaveBeenCalled();
+      expect(gateway.doTransition).toHaveBeenCalledTimes(1);
+    });
+
     it('skips detection for an issue without a mapping row', async () => {
       links.findOne.mockResolvedValue(null);
       await handler.handle(row(), ctx());

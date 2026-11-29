@@ -96,7 +96,8 @@ describe('Board members and card assignment (e2e)', () => {
         setRole(board.id, x, y, 'MEMBER'),
         setRole(board.id, y, x, 'MEMBER'),
       ]);
-      expect([a.status, b.status].sort()).toEqual([200, 409]);
+      // The Admin role is checked under the board lock: the loser is no longer an Admin (403).
+      expect([a.status, b.status].sort()).toEqual([200, 403]);
 
       const list = await request(server)
         .get(`${PREFIX}/boards/${board.id}/members`)

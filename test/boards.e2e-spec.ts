@@ -470,7 +470,7 @@ describe('Boards, columns and cards (e2e)', () => {
       await patch(owner, `/cards/${card.id}/move`, {
         columnId: other.columns[0].id,
         position: 0,
-      }).expect(400);
+      }).expect(404);
       await patch(owner, `/cards/${card.id}/move`, {
         columnId: board.columns[1].id,
         position: 5,

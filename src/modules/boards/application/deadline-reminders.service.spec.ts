@@ -197,6 +197,7 @@ describe('CardsService re-arms the reminder', () => {
   } as unknown as BoardAccessService;
   const deadline = new Date('2026-10-28T09:00:00.000Z');
 
+  /** The comparison with the stored row happens in SQL; the service sends it as a CASE SET. */
   function serviceFor(card: Partial<CardEntity>) {
     const stored = Object.assign(new CardEntity(), {
       id: 'c1',
@@ -209,9 +210,23 @@ describe('CardsService re-arms the reminder', () => {
       updatedAt: NOW,
       ...card,
     });
+    const updates: { set: Record<string, unknown>; params?: Record<string, unknown> }[] = [];
+    const qb = {
+      update: () => qb,
+      set: (set: Record<string, unknown>) => {
+        updates.push({ set });
+        return qb;
+      },
+      where: (_text: string, params: Record<string, unknown>) => {
+        updates[updates.length - 1].params = params;
+        return qb;
+      },
+      execute: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
     const cards = {
       findOne: jest.fn().mockResolvedValue(stored),
-      save: jest.fn((entity: CardEntity) => Promise.resolve(entity)),
+      find: jest.fn().mockResolvedValue([stored]),
+      createQueryBuilder: () => qb,
     } as unknown as Repository<CardEntity>;
     const dataSource = {
       getRepository: () => ({ findOne: jest.fn().mockResolvedValue({ userId: 'carol' }) }),
@@ -224,28 +239,51 @@ describe('CardsService re-arms the reminder', () => {
       publisher(),
       { enqueue: jest.fn() } as unknown as OutboxService,
     );
-    return { service, stored };
+    return { service, updates };
   }
 
-  it('clears reminderSentAt when the deadline changes', async () => {
-    const { service, stored } = serviceFor({ deadline, reminderSentAt: NOW });
+  const reminderSql = (set: Record<string, unknown>) => (set.reminderSentAt as () => string)();
+
+  it('resets reminderSentAt in SQL when a deadline is sent, comparing with the stored deadline', async () => {
+    const { service, updates } = serviceFor({ deadline, reminderSentAt: NOW });
     await service.update('u', 'c1', { deadline: '2026-10-28T12:00:00.000Z' });
-    expect(stored.reminderSentAt).toBeNull();
+    expect(updates).toHaveLength(1);
+    expect(updates[0].set.deadline).toEqual(new Date('2026-10-28T12:00:00.000Z'));
+    expect(reminderSql(updates[0].set)).toBe(
+      'CASE WHEN deadline IS DISTINCT FROM :deadline THEN NULL ELSE reminder_sent_at END',
+    );
+    expect(updates[0].params).toEqual({
+      cardId: 'c1',
+      deadline: new Date('2026-10-28T12:00:00.000Z'),
+    });
   });
 
-  it('keeps reminderSentAt when the same deadline or only the title is sent', async () => {
-    const { service, stored } = serviceFor({ deadline, reminderSentAt: NOW });
-    await service.update('u', 'c1', { title: 'New', deadline: deadline.toISOString() });
-    expect(stored.reminderSentAt).toBe(NOW);
+  it('does not touch reminderSentAt when only the title is sent', async () => {
+    const { service, updates } = serviceFor({ deadline, reminderSentAt: NOW });
+    await service.update('u', 'c1', { title: 'New' });
+    expect(updates[0].set).toEqual({ title: 'New' });
+    expect(updates[0].set).not.toHaveProperty('reminderSentAt');
   });
 
-  it('clears reminderSentAt when the assignee changes, not when it stays', async () => {
-    const same = serviceFor({ assigneeId: 'bob', reminderSentAt: NOW });
-    await same.service.assign('u', 'c1', 'bob');
-    expect(same.stored.reminderSentAt).toBe(NOW);
+  it('keeps the reminder for an unchanged deadline because the CASE compares in SQL, and clears a deadline with null', async () => {
+    const same = serviceFor({ deadline, reminderSentAt: NOW });
+    await same.service.update('u', 'c1', { deadline: deadline.toISOString() });
+    expect(same.updates[0].params).toMatchObject({ deadline });
+    expect(reminderSql(same.updates[0].set)).toContain('ELSE reminder_sent_at END');
 
-    const other = serviceFor({ assigneeId: 'bob', reminderSentAt: NOW });
-    await other.service.assign('u', 'c1', 'carol');
-    expect(other.stored.reminderSentAt).toBeNull();
+    const cleared = serviceFor({ deadline, reminderSentAt: NOW });
+    await cleared.service.update('u', 'c1', { deadline: null });
+    expect(cleared.updates[0].set.deadline).toBeNull();
+    expect(cleared.updates[0].params).toMatchObject({ deadline: null });
+  });
+
+  it('assign writes the assignee with the reminder reset compared with the stored assignee', async () => {
+    const { service, updates } = serviceFor({ assigneeId: 'bob', reminderSentAt: NOW });
+    await service.assign('u', 'c1', 'carol');
+    expect(updates[0].set.assigneeId).toBe('carol');
+    expect(reminderSql(updates[0].set)).toBe(
+      'CASE WHEN assignee_id IS DISTINCT FROM :assigneeId THEN NULL ELSE reminder_sent_at END',
+    );
+    expect(updates[0].params).toEqual({ cardId: 'c1', assigneeId: 'carol' });
   });
 });

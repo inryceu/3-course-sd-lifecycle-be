@@ -49,9 +49,9 @@ function setup() {
   };
   const links = {
     find: jest.fn().mockResolvedValue([LINK]),
-    // advanceWatermark returns the previous value; restoreWatermark returns nothing useful.
-    query: jest.fn().mockResolvedValue([{ previous: null }]),
   };
+  // The move transaction's manager: the watermark UPDATE ... RETURNING answers [rows, count].
+  const manager = { query: jest.fn().mockResolvedValue([[{ id: 'link-1' }], 1]) };
   const connections = {
     find: jest
       .fn()
@@ -61,7 +61,10 @@ function setup() {
   };
   const boards = {
     getBoardSummary: jest.fn().mockResolvedValue(BOARD),
-    moveCardFromExternal: jest.fn().mockResolvedValue('moved'),
+    moveCardFromExternal: jest.fn(
+      async (input: { precondition?: (m: typeof manager) => Promise<boolean> }) =>
+        input.precondition && !(await input.precondition(manager)) ? 'skipped' : 'moved',
+    ),
   };
   const conflicts = {
     noteJiraChange: jest.fn().mockResolvedValue(null),
@@ -85,6 +88,7 @@ function setup() {
     connections,
     boards,
     conflicts,
+    manager,
   };
 }
 
@@ -109,11 +113,9 @@ describe('JiraWebhookService', () => {
       { board: BOARD, projectKey: 'KAN' },
       [DONE_STATUS],
     );
-    expect(ctx.boards.moveCardFromExternal).toHaveBeenCalledWith({
-      boardId: 'board-1',
-      jiraIssueKey: 'KAN-7',
-      columnId: 'col-done',
-    });
+    expect(ctx.boards.moveCardFromExternal).toHaveBeenCalledWith(
+      expect.objectContaining({ boardId: 'board-1', jiraIssueKey: 'KAN-7', columnId: 'col-done' }),
+    );
     expect(ctx.deliveries.complete).toHaveBeenCalledWith(KEY);
     expect(ctx.deliveries.release).not.toHaveBeenCalled();
   });
@@ -213,28 +215,15 @@ describe('JiraWebhookService', () => {
     expect(ctx.deliveries.complete).toHaveBeenCalled();
   });
 
-  it('drops a delivery that is not newer than the last applied one', async () => {
+  it('drops a delivery that is not newer than the last applied one, inside the move', async () => {
     const ctx = setup();
-    ctx.links.query.mockResolvedValue([]);
+    ctx.manager.query.mockResolvedValue([[], 0]);
 
     await ctx.service.receive(RAW, BODY, HEADERS);
 
-    expect(ctx.links.query.mock.calls[0][1]).toEqual(['link-1', '1700000000000']);
-    expect(ctx.boards.moveCardFromExternal).not.toHaveBeenCalled();
+    expect(ctx.manager.query.mock.calls[0][1]).toEqual(['link-1', '1700000000000']);
+    expect(ctx.conflicts.noteJiraChange).not.toHaveBeenCalled();
     expect(ctx.deliveries.complete).toHaveBeenCalled();
-  });
-
-  it('gives the watermark back when the move fails', async () => {
-    const ctx = setup();
-    ctx.links.query.mockResolvedValueOnce([{ previous: '1600000000000' }]);
-    ctx.boards.moveCardFromExternal.mockRejectedValue(new Error('database down'));
-
-    await expect(ctx.service.receive(RAW, BODY, HEADERS)).rejects.toThrow('database down');
-
-    expect(ctx.links.query).toHaveBeenLastCalledWith(
-      expect.stringContaining('SET last_jira_event_at = $3'),
-      ['link-1', '1700000000000', '1600000000000'],
-    );
   });
 
   it('releases the claim when the move fails', async () => {
@@ -354,6 +343,7 @@ describe('JiraWebhookService conflicts', () => {
         statusName: 'Done',
         at: new Date(BODY.timestamp),
       },
+      ctx.manager,
     );
     expect(ctx.conflicts.record).not.toHaveBeenCalled();
   });
@@ -363,9 +353,10 @@ describe('JiraWebhookService conflicts', () => {
     const conflict = { linkId: 'link-1' };
     ctx.conflicts.noteJiraChange.mockResolvedValue(conflict);
     const order: string[] = [];
-    ctx.boards.moveCardFromExternal.mockImplementation(() => {
+    ctx.boards.moveCardFromExternal.mockImplementation(async (input) => {
+      await input.precondition?.(ctx.manager);
       order.push('move');
-      return Promise.resolve('moved');
+      return 'moved';
     });
     ctx.conflicts.record.mockImplementation(() => {
       order.push('record');
@@ -380,7 +371,7 @@ describe('JiraWebhookService conflicts', () => {
 
   it('does not note a stale delivery', async () => {
     const ctx = setup();
-    ctx.links.query.mockResolvedValue([]);
+    ctx.manager.query.mockResolvedValue([[], 0]);
 
     await ctx.service.receive(RAW, BODY, HEADERS);
 

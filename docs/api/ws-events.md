@@ -17,7 +17,7 @@ const socket = io(`${WS_ORIGIN}/realtime`, { auth: { token: accessToken } });
 ```
 
 - Missing, invalid, expired or unknown-user token → the server closes the connection (client receives `connect_error`/`disconnect`).
-- The token lifetime is at most one hour; when it expires the client must reconnect with a new token after logging in again.
+- The token is checked only at the handshake, so the server closes the socket itself when the token's `exp` passes: it first sends **`auth.expired`** with `{ "expiredAt": "<ISO-8601>" }` (outside the event envelope below), then disconnects (`disconnect` reason `io server disconnect`, which Socket.IO clients do not retry on their own). The token lifetime is at most one hour; the client must log in again and reconnect with the new token, then `board:join` again.
 
 ## Rooms
 
@@ -74,9 +74,9 @@ All events share one envelope. The Socket.IO event name equals `type`.
 
 `notification.created` is addressed to one user, so it is **not** sent to the board room: every authenticated socket is placed in the personal room `user:{userId}` on connect and receives it there. Its `boardId` is the board the notification is about.
 
-Notification `type`s carried by `notification.created`: `deadline.reminder`, `board.invited`, `jira.conflict` (a Jira change won over a BoardSync move, `payload`: `conflictId`, `boardId`, `cardId`, `jiraIssueKey`, `boardStatus`, `jiraStatus`) and `jira.sync.failed` (a queued Jira move or comment mirror was dead-lettered after the retry window or a permanent error; sent to every Admin of the board and to the member who made the move or wrote the comment, `payload`: `outboxId`, `boardId`, `cardId`, `jiraIssueKey`, `operation`, `attempts`, `errorCode`). An Admin requeues dead rows with `POST /jira/sync/outbox/{outboxId}/requeue` or `POST /jira/sync/outbox/requeue-dead?boardId=`.
+Notification `type`s carried by `notification.created`: `deadline.reminder`, `board.invited` (the user was added to a board; sent to the invitee, `payload`: `boardId`, `boardTitle`, `role`, `invitedBy` — clients refetch their boards list), `jira.conflict` (a Jira change won over a BoardSync move, `payload`: `conflictId`, `boardId`, `cardId`, `jiraIssueKey`, `boardStatus`, `jiraStatus`) and `jira.sync.failed` (a queued Jira move or comment mirror was dead-lettered after the retry window or a permanent error; sent to every Admin of the board and to the member who made the move or wrote the comment, `payload`: `outboxId`, `boardId`, `cardId`, `jiraIssueKey`, `operation`, `attempts`, `errorCode`). An Admin requeues dead rows with `POST /jira/sync/outbox/{outboxId}/requeue` or `POST /jira/sync/outbox/requeue-dead?boardId=`.
 
-`member.removed` goes to the board room (after the removed user's sockets left it) and to `user:{userId}` of the removed user.
+`member.removed` goes to the board room (after the removed user's sockets left it) and to `user:{userId}` of the removed user. The removed user's card assignments on that board are cleared in the same transaction; when any card lost its assignee, a `board.updated` follows so the other members refetch the board.
 
 Events with origin `jira` (webhook or import) and label/comment changes use the same types: label changes arrive as `card.updated` (labels assigned/unassigned) or `board.updated` (label deleted), comment deletion as `board.updated`. Creating or editing a label publishes no event (see the `labels-comments` spec).
 

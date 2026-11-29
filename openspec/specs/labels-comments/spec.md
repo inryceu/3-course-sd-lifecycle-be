@@ -63,3 +63,10 @@ Deleting a label or a comment SHALL publish `board.updated` with the payload `{ 
 #### Scenario: Delete a label, then a comment
 - **WHEN** a label and then a comment of the board are deleted
 - **THEN** two `board.updated` events are published, each with `payload.board.id` equal to the board id
+
+### Requirement: Concurrent label changes
+Attaching or detaching a label SHALL change only that label's link, so concurrent label changes of one card are all kept; attaching an attached label or detaching an absent one SHALL change nothing and publish nothing.
+
+#### Scenario: Two attaches at once
+- **WHEN** labels L1 and L2 are attached to the same card at the same time
+- **THEN** the card has both labels

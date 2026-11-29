@@ -50,6 +50,13 @@ describe('AesGcmTokenCipher', () => {
     );
   });
 
+  it('refuses a truncated authentication tag (only full 16-byte tags verify)', () => {
+    const c = cipher(KEY_A);
+    const [version, iv, tag, data] = c.encrypt('secret').split('.');
+    const short = Buffer.from(tag, 'base64url').subarray(0, 4).toString('base64url');
+    expect(() => c.decrypt([version, iv, short, data].join('.'))).toThrow(TokenIntegrityError);
+  });
+
   it('fails with the wrong key', () => {
     const stored = cipher(KEY_A).encrypt('secret');
     expect(() => cipher(KEY_B).decrypt(stored)).toThrow(TokenIntegrityError);
