@@ -37,7 +37,7 @@ export const OUTBOX_STATUSES: readonly OutboxStatus[] = ['PENDING', 'IN_PROGRESS
 @Index('UQ_sync_outbox_sequence', ['sequence'], { unique: true })
 @Index('UQ_sync_outbox_card_operation_pending', ['cardId', 'operation'], {
   unique: true,
-  where: "status = 'PENDING'",
+  where: "status = 'PENDING' AND operation = 'TRANSITION_ISSUE'",
 })
 @Index('UQ_sync_outbox_card_in_progress', ['cardId'], {
   unique: true,

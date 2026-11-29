@@ -104,7 +104,12 @@ class FakeJira {
     this.getCommentsCalls.push(input);
     const all = [...(this.stored.get(input.issueIdOrKey) ?? [])].reverse();
     const comments = all.slice(0, input.maxResults ?? 50);
-    return Promise.resolve({ comments, startAt: 0, maxResults: comments.length, total: all.length });
+    return Promise.resolve({
+      comments,
+      startAt: 0,
+      maxResults: comments.length,
+      total: all.length,
+    });
   }
 }
 
@@ -219,7 +224,10 @@ describe('Jira comment sync through the outbox (e2e)', () => {
     await step(0);
 
     expect(jira.addCommentCalls).toHaveLength(1);
-    expect(jira.addCommentCalls[0]).toMatchObject({ boardId: card.boardId, issueIdOrKey: issueKey });
+    expect(jira.addCommentCalls[0]).toMatchObject({
+      boardId: card.boardId,
+      issueIdOrKey: issueKey,
+    });
     expect(jira.addCommentCalls[0].body).toEqual(body(text));
     expect(jira.getCommentsCalls).toHaveLength(0);
     expect((await outboxFor(card.id))[0].status).toBe('SENT');

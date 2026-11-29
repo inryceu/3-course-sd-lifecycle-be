@@ -110,7 +110,7 @@ export interface FailResult {
 const ENQUEUE_SQL = `
 INSERT INTO sync_outbox (operation, board_id, card_id, actor_id, payload, status, available_at)
 VALUES ($1::text, $2::uuid, $3::uuid, $4::uuid, $5::jsonb, 'PENDING', $6::timestamptz)
-ON CONFLICT (card_id, operation) WHERE status = 'PENDING'
+ON CONFLICT (card_id, operation) WHERE status = 'PENDING' AND operation = 'TRANSITION_ISSUE'
 DO UPDATE SET
   payload = EXCLUDED.payload,
   actor_id = EXCLUDED.actor_id,
@@ -125,6 +125,14 @@ DO UPDATE SET
   END,
   updated_at = now()
 RETURNING id, (xmax = 0) AS inserted`;
+
+/** Every other operation (`ADD_COMMENT`) is its own intent: never coalesced, superseded or merged. */
+const COALESCING_OPERATION: OutboxOperation = 'TRANSITION_ISSUE';
+
+const INSERT_SQL = `
+INSERT INTO sync_outbox (operation, board_id, card_id, actor_id, payload, status, available_at)
+VALUES ($1::text, $2::uuid, $3::uuid, $4::uuid, $5::jsonb, 'PENDING', $6::timestamptz)
+RETURNING id, true AS inserted`;
 
 const CLAIM_SQL = `
 WITH heads AS (
@@ -170,7 +178,7 @@ WITH cur AS (
 later AS (
   SELECT EXISTS (
     SELECT 1 FROM sync_outbox n JOIN cur c ON n.card_id = c.card_id AND n.operation = c.operation
-    WHERE n.status = 'PENDING'
+    WHERE n.status = 'PENDING' AND c.operation = 'TRANSITION_ISSUE'
   ) AS yes
 )
 UPDATE sync_outbox o
@@ -203,15 +211,19 @@ export class OutboxService {
    */
   async enqueue(manager: EntityManager, input: EnqueueInput): Promise<EnqueueResult> {
     const now = input.now ?? this.clock.now();
-    const raw = (await q(manager, ENQUEUE_SQL, [
+    const params = [
       input.operation,
       input.boardId,
       input.cardId,
       input.actorId ?? null,
       JSON.stringify(input.payload),
       now,
-      input.intentField ?? 'targetColumnId',
-    ])) as Array<{ id: string; inserted: boolean }>;
+    ];
+    const raw = (
+      input.operation === COALESCING_OPERATION
+        ? await q(manager, ENQUEUE_SQL, [...params, input.intentField ?? 'targetColumnId'])
+        : await q(manager, INSERT_SQL, params)
+    ) as Array<{ id: string; inserted: boolean }>;
     return { id: raw[0].id, coalesced: !raw[0].inserted };
   }
 
@@ -374,14 +386,16 @@ export class OutboxService {
 
       let payload = row.payload;
       let actorId = row.actorId;
-      const laterRow = rowsOf(
-        await q(
-          m,
-          `SELECT * FROM sync_outbox
+      const laterRow =
+        row.operation === COALESCING_OPERATION &&
+        rowsOf(
+          await q(
+            m,
+            `SELECT * FROM sync_outbox
            WHERE card_id = $1::uuid AND operation = $2::text AND status = 'PENDING' FOR UPDATE`,
-          [row.cardId, row.operation],
-        ),
-      )[0];
+            [row.cardId, row.operation],
+          ),
+        )[0];
       if (laterRow) {
         const later = toEntity(laterRow);
         payload = later.payload;
