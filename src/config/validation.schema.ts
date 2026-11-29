@@ -58,6 +58,8 @@ export const validationSchema = Joi.object({
     .when('NODE_ENV', { is: isProduction, then: Joi.string().uri({ scheme: ['https'] }) }),
   // Number of reverse proxies in front of the app (nginx = 1); makes req.ip the real client.
   TRUST_PROXY: Joi.number().integer().min(0).default(0),
+  // Swagger UI at <API_PREFIX>/docs; unset = on outside production, off in production.
+  SWAGGER_ENABLED: Joi.boolean().optional(),
   // Rate limits per client (T-36): global per minute, register/login per 5 minutes.
   RATE_LIMIT_PER_MINUTE: Joi.number().integer().min(1).default(100),
   RATE_LIMIT_REGISTER: Joi.number().integer().min(1).default(5),
