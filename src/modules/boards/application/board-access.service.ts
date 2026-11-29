@@ -45,11 +45,7 @@ export class BoardAccessService implements BoardAccess {
     return role;
   }
 
-  async requireAdmin(
-    userId: string,
-    boardId: string,
-    manager?: EntityManager,
-  ): Promise<BoardRole> {
+  async requireAdmin(userId: string, boardId: string, manager?: EntityManager): Promise<BoardRole> {
     const role = await this.requireMember(userId, boardId, manager);
     if (!roleCanManage(role)) throw new ForbiddenException('Only a board admin can do this');
     return role;

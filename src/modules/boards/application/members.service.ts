@@ -14,6 +14,7 @@ import { BoardMembershipEntity } from '../infrastructure/persistence/board-membe
 import { BoardEntity } from '../infrastructure/persistence/board.entity';
 import { CardEntity } from '../infrastructure/persistence/card.entity';
 import { BoardAccessService } from './board-access.service';
+import { toBoardSnapshot } from './board-events';
 import { NotificationsService } from './notifications.service';
 
 export interface MemberView {
@@ -160,8 +161,8 @@ export class MembersService {
   }
 
   async remove(actorId: string, boardId: string, targetUserId: string): Promise<void> {
-    await this.dataSource.transaction(async (manager) => {
-      await manager
+    const unassigned = await this.dataSource.transaction(async (manager) => {
+      const board = await manager
         .createQueryBuilder(BoardEntity, 'b')
         .setLock('pessimistic_write')
         .where('b.id = :boardId', { boardId })
@@ -187,17 +188,28 @@ export class MembersService {
 
       await manager.remove(membership);
       // A former member keeps no assignments (and so no deadline reminders) on the board.
-      await manager.update(
+      const { affected } = await manager.update(
         CardEntity,
         { boardId, assigneeId: targetUserId },
         { assigneeId: null, reminderSentAt: null },
       );
+      return affected && board ? board : null;
     });
 
     // Lets realtime evict the user's sockets from the board room.
     await this.events.publish(
       createEvent('member.removed', { boardId, actorId, payload: { userId: targetUserId } }),
     );
+    if (unassigned) {
+      // Cards lost their assignee: clients refetch the board.
+      await this.events.publish(
+        createEvent('board.updated', {
+          boardId,
+          actorId,
+          payload: { board: toBoardSnapshot(unassigned) },
+        }),
+      );
+    }
   }
 }
 

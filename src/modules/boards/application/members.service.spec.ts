@@ -181,5 +181,48 @@ describe('MembersService', () => {
         }),
       );
     });
+    it('unassigns the removed member and announces board.updated only when a card changed', async () => {
+      const { service, memberships, events, manager } = setup();
+      memberships.findOne = jest.fn().mockResolvedValue({
+        boardId: 'board-id',
+        userId: 'user-2',
+        role: BoardRole.MEMBER,
+        invitedAt: new Date(),
+      });
+      const T = new Date('2026-11-29T00:00:00.000Z');
+      manager.createQueryBuilder().getOne.mockResolvedValue({
+        id: 'board-id',
+        title: 'Board',
+        description: null,
+        jiraProjectKey: null,
+        createdAt: T,
+        updatedAt: T,
+      });
+
+      await service.remove('admin-id', 'board-id', 'user-2');
+      expect(manager.update).toHaveBeenCalledWith(
+        expect.anything(),
+        { boardId: 'board-id', assigneeId: 'user-2' },
+        { assigneeId: null, reminderSentAt: null },
+      );
+      expect(events.publish).toHaveBeenCalledTimes(1);
+
+      manager.update.mockResolvedValueOnce({ affected: 2 });
+      await service.remove('admin-id', 'board-id', 'user-2');
+      expect(events.publish).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'board.updated', boardId: 'board-id' }),
+      );
+    });
+
+    it('notifies the invitee with board.invited', async () => {
+      const { service, notifications } = setup();
+      await service.invite('admin-id', 'board-id', 'test@example.com', BoardRole.VIEWER);
+      expect(notifications.notifyUser).toHaveBeenCalledWith('user-2', 'board-id', 'board.invited', {
+        boardId: 'board-id',
+        boardTitle: 'Board',
+        role: BoardRole.VIEWER,
+        invitedBy: 'admin-id',
+      });
+    });
   });
 });
