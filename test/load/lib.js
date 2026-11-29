@@ -12,12 +12,19 @@ export const HOLD = __ENV.HOLD || '3m';
 // Number of seeded accounts/boards the VUs are spread over (registrations are throttled, keep it small).
 export const USERS = Number(__ENV.USERS || 20);
 export const CARDS = Number(__ENV.CARDS || 10);
+// SPREAD_CLIENTS=1: send X-Forwarded-For 10.0.<vu> so each VU is its own rate-limit client, as real users
+// would be. Only takes effect when k6 talks to the backend directly (one trusted hop, TRUST_PROXY=1);
+// nginx appends its own peer address and keeps every VU on one key.
+export const SPREAD_CLIENTS = __ENV.SPREAD_CLIENTS === '1';
 
 // Any 429 means the rate limiter, not the app, is being measured: the run must fail (thresholds below).
 export const rateLimited = new Counter('rate_limited');
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
-const authHeaders = (token) => ({ headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` } });
+const clientHeader = () => (SPREAD_CLIENTS ? { 'X-Forwarded-For': `10.0.${(__VU >> 8) & 255}.${__VU & 255}` } : {});
+const authHeaders = (token) => ({
+  headers: { ...JSON_HEADERS, ...clientHeader(), Authorization: `Bearer ${token}` },
+});
 
 function call(method, url, body, token, name, kind) {
   const params = { ...authHeaders(token), tags: { name, kind } };

@@ -8,9 +8,9 @@ They are run by hand, never in CI (500 virtual users would take a CI runner down
 | Run | Done | Where |
 |---|---|---|
 | Smoke (10 VUs / 20 sockets, below) | yes | one developer laptop, full compose stack |
-| Full run (500 VUs, 500 sockets held for minutes) | not yet | needs a machine that can host the stack and k6; record it in the table at the end |
+| Full run (500 VUs, 500 sockets held for 5 min) | yes, 29 Nov (T-61 / KAN-72) | same laptop as the smoke run; results in "Full-run results" below |
 
-The smoke numbers show that the scripts work end to end; they are not capacity evidence. A laptop that runs the whole stack (database, backend, nginx and the load generator) does not represent production capacity.
+The smoke numbers show that the scripts work end to end; they are not capacity evidence. The full run was made on the same laptop: the stack and the load generator share one machine, so its numbers are a lower bound for a dedicated server, not a production capacity figure.
 
 ## Scripts
 
@@ -33,7 +33,7 @@ Behaviour common to all scripts:
   - `http_req_failed{kind:typical}` < 1 %, `checks` > 99 %
   - `rate_limited` count == 0: any 429 means the rate limiter was measured, not the app
   - WebSocket: `ws_connected` and `ws_joined` > 99 %, `ws_unexpected_close` == 0, `ws_pings_answered` > 0, `ws_board_events` > 0. The count-based ones also fail an empty run (a Rate threshold passes with zero samples).
-- **Configuration** (environment only): `BASE_URL` (default `http://localhost:3000`; give the web origin, e.g. `http://localhost:8080`, to go through nginx), `VUS`, `RAMP`, `HOLD`, `USERS`, `CARDS`.
+- **Configuration** (environment only): `BASE_URL` (default `http://localhost:3000`; give the web origin, e.g. `http://localhost:8080`, to go through nginx), `VUS`, `RAMP`, `HOLD`, `USERS`, `CARDS`, `SPREAD_CLIENTS` (see below).
 
 ## Rate limits and the single-client problem
 
@@ -44,6 +44,8 @@ RATE_LIMIT_PER_MINUTE=100000 RATE_LIMIT_LOGIN=10000 RATE_LIMIT_REGISTER=1000 pnp
 ```
 
 `RATE_LIMIT_REGISTER` must be at least `USERS` (seeding registers that many accounts), `RATE_LIMIT_LOGIN` at least the number of logins in the run. Do not commit raised values to `.env.dev`; production defaults stay as they are. The scripts fail the run on any 429.
+
+**One client or 500 clients.** At 500 VUs `mixed.js` sends about 300 requests/s (18 000/min) and about 25 logins/s, so through nginx every VU shares one rate-limit key and even raised limits (for example the team stack's 10 000/min and 1 000 logins per 5 min) answer 429 within a minute. Real users come from different addresses. `SPREAD_CLIENTS=1` makes each VU send `X-Forwarded-For: 10.0.<x>.<y>` derived from the VU number; the backend (with `TRUST_PROXY=1`) then counts every VU as its own client, exactly as for 500 browsers behind nginx. It only works when k6 talks to the backend directly (one trusted hop): nginx appends its own peer address and keeps one key. So a spread run bypasses nginx; the WebSocket soak, which makes few HTTP requests, still goes through nginx.
 
 ## How to run
 
@@ -61,6 +63,10 @@ docker run --rm -v "$PWD/test/load:/scripts:ro" -e BASE_URL=http://host.docker.i
 # Full: 500 VUs (1 min ramp, 3 min hold) and a 500-socket soak held for 5 min
 k6 run -e BASE_URL=http://localhost:8080 test/load/mixed.js
 k6 run -e BASE_URL=http://localhost:8080 -e HOLD=5m test/load/websockets.js
+
+# What the 29 Nov full run used: k6 on the stack's Docker network, REST straight to the backend
+docker run --rm --network boardsync-full-network -v "$PWD/test/load:/scripts:ro"   -e BASE_URL=http://backend:3000 -e SPREAD_CLIENTS=1 grafana/k6 run /scripts/mixed.js
+docker run --rm --network boardsync-full-network -v "$PWD/test/load:/scripts:ro"   -e BASE_URL=http://frontend:80 -e HOLD=5m grafana/k6 run /scripts/websockets.js
 ```
 
 Single journeys: `login.js`, `load-board.js`, `move-card.js` take the same variables. For a raw export add `--summary-export test/load/results/<name>.json` (git-ignored; it can contain tokens, never commit it).
@@ -88,17 +94,48 @@ Environment: Windows 11, Intel Core i5-13500H (12 cores / 16 threads), 16 GB RAM
 | unexpected closes | 0 |
 | room events received | 149 |
 
-## Full-run results (to be recorded)
+## Full-run results (29 Nov, T-61 / KAN-72)
 
-| Date | Machine | VUs | typical p95 | login p95 | failed % | sockets held / hold time | Notes |
-|---|---|---|---|---|---|---|---|
-| | | | | | | | |
+Environment: the smoke machine above (Windows 11, i5-13500H 16 threads, 16 GB RAM; Docker Desktop with 16 CPUs and 12.7 GB), the team's running `boardsync-full` stack built from `dev` `1d3dc68` (backend on Node 22.23, one process; PostgreSQL 16; nginx), `BCRYPT_ROUNDS=10`, stack rate limits 10 000/min, login 1 000 and register 1 000 per 5 min. k6 v2.4.0 (`grafana/k6`) in a container on the stack's Docker network `boardsync-full-network`; default `USERS=20`, `CARDS=10`. During runs 1-3 nothing else ran a load (other containers idle in `docker stats`); during run 4 another developer's test database (`rv5561-pg`) was active on the same host, see below. The laptop stayed responsive throughout.
 
-If the machine cannot reach 500, run the highest VU count it can hold and state it here as the measured ceiling (Risk R7); the script's thresholds apply unchanged.
+| # | Date (UTC) | Script | Target | Load | typical p95 | login p95 | failed % / 429 | Thresholds |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 29 Nov 18:27 | `mixed.js` | backend direct, `SPREAD_CLIENTS=1` | **500 VUs**, 1 min ramp, 3 min hold (the default profile) | **465 ms** | 242 ms | 0 % / 0 | **fail** (typical p95 > 300 ms); all others pass |
+| 2 | 29 Nov 18:31 | `websockets.js` | through nginx | **500 sockets**, 1 min ramp, **5 min hold**, 1 mover | n/a (mover p95 66 ms) | n/a | 0 % / 0 | pass |
+| 3 | 29 Nov 18:38 | `mixed.js` | backend direct, `SPREAD_CLIENTS=1` | 250 VUs, 30 s ramp, 3 min hold | 50 ms | 105 ms | 0 % / 0 | pass |
+| 4 | 29 Nov 18:46 | `mixed.js` + per-endpoint thresholds (wrapper, not committed) | backend direct, `SPREAD_CLIENTS=1` | 500 VUs, 1 min ramp, 3 min hold | 2.38 s | 1.20 s | 0 % / 0 | fail (typical and login p95); host shared with another test run |
 
-## Bottleneck candidates (from reading the code, not yet measured)
+`mixed.js`, 500 VUs (run 1), in detail:
 
-Each of these is a hypothesis for the full run; the owner raises a ticket for every one the full run confirms. No ticket exists yet.
+| Metric | Value |
+|---|---|
+| requests / iterations | 77 871 requests (297 req/s), 48 439 iterations; 77 571 checks, 100 % passed |
+| typical (list, detail, move) | avg 163 ms, median 126 ms, p90 362 ms, p95 465 ms, max 1.12 s; 72 757 requests, 0 failed |
+| login | avg 134 ms, median 125 ms, p95 242 ms, max 414 ms |
+| `docker stats` peak | backend 286 % CPU, 326 MiB; PostgreSQL 124 % CPU, 74 MiB; k6 54 % CPU |
+
+Run 4 repeated run 1 with a wrapper that only adds a display threshold per endpoint name, so k6 prints p95 per endpoint (`--summary-export` only keeps tagged metrics that have a threshold). Another test database container was busy on the host during it, so its absolute numbers are worse than run 1 and are not used for the conclusion; the order of the endpoints is the useful part:
+
+| Endpoint (run 4, 500 VUs) | median | p95 | max |
+|---|---|---|---|
+| `GET /boards` | 232 ms | 2.12 s | 4.39 s |
+| `GET /boards/:id` | 351 ms | 3.12 s | 6.29 s |
+| `PATCH /cards/:id/move` | 531 ms | 4.37 s | 8.15 s |
+| `POST /auth/login` | 198 ms | 1.20 s | 2.45 s |
+
+61 424 requests (235 req/s), 0 failed, 0 rate-limited, 100 % checks; backend peak 311 % CPU. The move is the slowest endpoint (bottleneck candidate 1, the board-row lock: 25 VUs share each of the 20 seeded boards), then the board detail (candidate 2).
+
+At 250 VUs the same mix gave 174 req/s with typical p95 50 ms (median 10 ms). Between 250 and 500 VUs the latency rises steeply while errors stay at zero: requests queue in the single Node process (its CPU use is the highest of all containers), they are not rejected. The knee lies between the two measured levels; it was not narrowed further. Runs 1 and 4 also show how unstable the latency is at 500 VUs on a shared laptop (typical p95 465 ms vs 2.38 s): the system is saturated there.
+
+`websockets.js`, 500 sockets: 500 / 500 connected and joined (100 %), connect time p95 11 ms (max 34 ms), held 5 min each, 5 501 pings answered, 0 unexpected closes, 3 836 room events delivered; backend peak 50 % CPU, 163 MiB.
+
+Conclusion for the requirements (on this machine): **NFR-SCA-1** (500 concurrent users) is met for availability and correctness: 500 VUs and 500 held sockets with 0 errors, 0 dropped connections. **NFR-PERF-2** (typical p95 at most 300 ms) is met up to 250 VUs (p95 50 ms) and **not met at 500 VUs** (p95 465 ms in the clean run, 2.38 s with a shared host). The bottleneck candidates below say where to look: the single Node process and the board-row lock on moves; a dedicated server, a second backend instance (needs the Redis adapter for realtime) or a separate load generator are the next steps.
+
+Raw summaries were exported with `--summary-export` outside the repository (they contain nothing secret here, but the rule above stands).
+
+## Bottleneck candidates (from reading the code)
+
+Each of these is a hypothesis; the full run above shows that the backend process saturates first (CPU) between 250 and 500 VUs, but it did not separate the candidates per endpoint. The owner raises a ticket for every one a per-endpoint run confirms. No ticket exists yet.
 
 | # | Area | Candidate | What to look at in the full run |
 |---|---|---|---|
