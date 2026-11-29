@@ -7,6 +7,8 @@ import { TokenIntegrityError } from '../domain/errors';
 const VERSION = 'v1';
 const IV_BYTES = 12;
 const KEY_BYTES = 32;
+// Pinned so a stored tag shorter than 16 bytes is rejected, not verified as a truncated tag.
+const TAG_BYTES = 16;
 
 /**
  * AES-256-GCM with a random 96-bit IV per value. Stored form: `v1.<iv>.<tag>.<ciphertext>`
@@ -25,7 +27,7 @@ export class AesGcmTokenCipher implements TokenCipher {
 
   encrypt(plaintext: string): string {
     const iv = randomBytes(IV_BYTES);
-    const cipher = createCipheriv('aes-256-gcm', this.key, iv);
+    const cipher = createCipheriv('aes-256-gcm', this.key, iv, { authTagLength: TAG_BYTES });
     const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
     return [VERSION, iv, tag, ciphertext].map((part) => this.encode(part)).join('.');
@@ -37,7 +39,9 @@ export class AesGcmTokenCipher implements TokenCipher {
       throw new TokenIntegrityError();
     }
     try {
-      const decipher = createDecipheriv('aes-256-gcm', this.key, Buffer.from(iv, 'base64url'));
+      const decipher = createDecipheriv('aes-256-gcm', this.key, Buffer.from(iv, 'base64url'), {
+        authTagLength: TAG_BYTES,
+      });
       decipher.setAuthTag(Buffer.from(tag, 'base64url'));
       return Buffer.concat([
         decipher.update(Buffer.from(ciphertext, 'base64url')),

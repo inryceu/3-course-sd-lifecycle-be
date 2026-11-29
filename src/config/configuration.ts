@@ -12,6 +12,8 @@ export interface AppConfig {
   apiPrefix: string;
   frontendUrl: string;
   trustProxy: number;
+  /** Serve Swagger UI at `<prefix>/docs`: off in production unless `SWAGGER_ENABLED=true`. */
+  swaggerEnabled: boolean;
 }
 
 export interface JwtConfig {
@@ -66,6 +68,10 @@ export const appConfig = registerAs('app', (): AppConfig => ({
   apiPrefix: process.env['API_PREFIX'] ?? 'api/v1',
   frontendUrl: process.env['FRONTEND_URL'],
   trustProxy: parseInt(process.env['TRUST_PROXY'] ?? '0', 10),
+  swaggerEnabled:
+    process.env['SWAGGER_ENABLED'] === undefined
+      ? process.env['NODE_ENV'] !== 'production'
+      : process.env['SWAGGER_ENABLED'] === 'true',
 }));
 
 export const databaseConfig = registerAs('database', (): DatabaseConfig => ({

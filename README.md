@@ -117,7 +117,7 @@ The console shows the CLI report; the JUnit file is written to `test-results/api
 - **pnpm only** (`packageManager` in `package.json`, enabled through corepack). Never run `npm install` or `yarn`; commit only `pnpm-lock.yaml`. CI and Docker use `pnpm install --frozen-lockfile`.
 - **Node 22 LTS**: `.nvmrc` is the single source (`nvm use`); `engines` is `>=22 <23`, CI reads `.nvmrc` and the Dockerfile uses `node:22-alpine`. Moving to another Node major means changing all of them in one PR.
 - **Dependabot** (`.github/dependabot.yml`) opens monthly PRs: minor/patch updates grouped into production and development PRs, major versions ignored (upgrade them deliberately), Docker `node` majors ignored. Review them like any PR; nothing is auto-merged.
-- **Audit policy**: the `Dependency Audit` job runs `pnpm audit --audit-level=critical` on every push/PR and weekly; it is a required check. Lower severities are tracked in `EXCEPTIONS.md` and re-reviewed on the date listed there.
+- **Audit policy**: the `Dependency Audit` job runs `pnpm audit --prod --audit-level=high` (production dependencies: no high or critical) and `pnpm audit --audit-level=critical` (dev tooling) on every push/PR and weekly; it is a required check. Every remaining advisory has a decision in `EXCEPTIONS.md`, re-reviewed on the date listed there.
 - **Unused dependencies**: `pnpm deps:check` (depcheck, config in `.depcheckrc`).
 
 ## Run the whole system (database + backend + frontend)
@@ -129,13 +129,13 @@ cp .env.full.example .env.full     # fill in the secrets; it is git-ignored
 docker compose --env-file .env.full -f docker-compose.full.yml up --build
 ```
 
-| What                                  | URL                               |
-| ------------------------------------- | --------------------------------- |
-| Web UI                                | http://localhost:8080             |
-| REST API (through the frontend proxy) | http://localhost:8080/api/v1      |
-| WebSocket (Socket.IO namespace)       | http://localhost:8080/realtime    |
-| Swagger UI                            | http://localhost:8080/api/v1/docs |
-| Backend directly (debugging)          | http://127.0.0.1:3000/api/v1      |
+| What                                                                             | URL                               |
+| -------------------------------------------------------------------------------- | --------------------------------- |
+| Web UI                                                                           | http://localhost:8080             |
+| REST API (through the frontend proxy)                                            | http://localhost:8080/api/v1      |
+| WebSocket (Socket.IO, path `/socket.io/`, namespace `/realtime`)                 | http://localhost:8080             |
+| Swagger UI (not served with `NODE_ENV=production` unless `SWAGGER_ENABLED=true`) | http://localhost:8080/api/v1/docs |
+| Backend directly (debugging)                                                     | http://127.0.0.1:3000/api/v1      |
 
 To check the whole stack in one go (build, wait for every healthcheck, migrations, REST and WebSocket through the web port), run `./scripts/full-stack-smoke.sh` (add `--down` to stop it and delete the data afterwards).
 
@@ -167,12 +167,12 @@ docker compose -f docker-compose.prod.yml up -d --wait
 
 `ssl/` and `secrets/` are git-ignored. Every variable in `.env.prod` is a `${...}` placeholder read from the environment; with `NODE_ENV=production` the app refuses to start unless `FRONTEND_URL`, `JIRA_REDIRECT_URI` and `JIRA_WEBHOOK_URL` are `https://` URLs. Set `HTTP_PORT` / `HTTPS_PORT` to move nginx off 80/443.
 
-| What      | URL                                                       |
-| --------- | --------------------------------------------------------- |
-| REST API  | https://localhost/api/v1 (HTTP on port 80 redirects here) |
-| Socket.IO | wss://localhost/realtime                                  |
-| Liveness  | https://localhost/api/v1/health/alive                     |
-| Readiness | https://localhost/api/v1/health/ready                     |
+| What                                                  | URL                                                       |
+| ----------------------------------------------------- | --------------------------------------------------------- |
+| REST API                                              | https://localhost/api/v1 (HTTP on port 80 redirects here) |
+| Socket.IO (path `/socket.io/`, namespace `/realtime`) | wss://localhost                                           |
+| Liveness                                              | https://localhost/api/v1/health/alive                     |
+| Readiness                                             | https://localhost/api/v1/health/ready                     |
 
 The self-signed certificate makes browsers and curl complain (`curl -k`). Stop with `docker compose -f docker-compose.prod.yml down` (`-v` deletes the data). What was verified, with the commands: [`docs/tls-verification.md`](docs/tls-verification.md).
 
@@ -212,7 +212,6 @@ Every variable is validated at startup (`src/config/validation.schema.ts`); the 
 | `OUTBOX_MAX_ATTEMPTS`                                                                       | no (`10000`)         | safety cap on attempts per row (the age limit normally comes first)                                                                                                                          |
 | `OUTBOX_POLL_INTERVAL_SECONDS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_CONCURRENCY`                   | no (`5`, `20`, `5`)  | outbox worker poll period (`0` = off), rows claimed per round, parallel sends                                                                                                                |
 | `OUTBOX_LOCK_STALE_MS`, `OUTBOX_SENT_RETENTION_DAYS`                                        | no (`30000`, `7`)    | a claim older than this is reclaimed; how long `SENT` rows are kept                                                                                                                          |
-| `SYNC_LOG_RETENTION_DAYS`                                                                   | no (`30`)            | days a Jira sync log row is kept; older rows are purged by the 6-hourly webhook sweep                                                                                                        |
 
 ## API documentation and user guide
 

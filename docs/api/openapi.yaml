@@ -1135,36 +1135,6 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-    post:
-      tags: [jira]
-      operationId: createJiraMapping
-      summary: Link a card to an existing Jira issue (Member, Admin)
-      x-implemented-in: T-25
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateJiraMappingRequest'
-      responses:
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-        '201':
-          description: Mapping
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/JiraMapping'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
 
   /jira/status-mappings:
     get:
@@ -2281,15 +2251,6 @@ components:
         jiraIssueId:
           type: string
         jiraProjectKey:
-          type: string
-    CreateJiraMappingRequest:
-      type: object
-      required: [cardId, jiraIssueKey]
-      properties:
-        cardId:
-          type: string
-          format: uuid
-        jiraIssueKey:
           type: string
     JiraConflict:
       type: object

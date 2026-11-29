@@ -54,3 +54,20 @@ updates:
       - "KyryloBB"
     commit-message:
       prefix: "chore(deps:docker)"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    labels:
+      - "dependencies"
+    assignees:
+      - "KyryloBB"
+    commit-message:
+      prefix: "chore(deps:actions)"
