@@ -12,6 +12,7 @@ export const DEFAULT_LATENCY_RESULTS_PATH = resolve(
 export interface LatencyStats {
   count: number;
   min: number;
+  median: number;
   avg: number;
   max: number;
 }
@@ -19,6 +20,8 @@ export interface LatencyStats {
 export interface LatencyReport {
   generatedAt: string;
   labels: Record<string, LatencyStats>;
+  /** Raw samples per label, so spec files of one run can add to each other's. */
+  samples: Record<string, number[]>;
 }
 
 export interface LatencyRecorderOptions {
@@ -31,33 +34,18 @@ export function summarizeLatencies(samples: readonly number[]): LatencyStats {
     throw new Error('Cannot summarize an empty latency sample set');
   }
 
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  let total = 0;
+  samples.forEach(assertValidSample);
+  const sorted = [...samples].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const total = sorted.reduce((sum, sample) => sum + sample, 0);
 
-  for (const sample of samples) {
-    assertValidSample(sample);
-    min = Math.min(min, sample);
-    max = Math.max(max, sample);
-    total += sample;
-  }
-
-  return { count: samples.length, min, avg: total / samples.length, max };
-}
-
-export function mergeStats(
-  previous: LatencyStats | undefined,
-  current: LatencyStats,
-): LatencyStats {
-  if (previous === undefined) {
-    return current;
-  }
-  const count = previous.count + current.count;
   return {
-    count,
-    min: Math.min(previous.min, current.min),
-    max: Math.max(previous.max, current.max),
-    avg: (previous.avg * previous.count + current.avg * current.count) / count,
+    count: sorted.length,
+    min: sorted[0],
+    median,
+    avg: total / sorted.length,
+    max: sorted[sorted.length - 1],
   };
 }
 
@@ -65,7 +53,7 @@ export class LatencyRecorder {
   private readonly samples = new Map<string, number[]>();
   private readonly resultsPath: string;
   private readonly now: () => number;
-  private baseline: Record<string, LatencyStats> | undefined;
+  private baseline: Record<string, number[]> | undefined;
 
   constructor(options: LatencyRecorderOptions = {}) {
     this.resultsPath = options.resultsPath ?? DEFAULT_LATENCY_RESULTS_PATH;
@@ -107,7 +95,7 @@ export class LatencyRecorder {
     for (const [label, samples] of this.samples) {
       labels[label] = summarizeLatencies(samples);
     }
-    return { generatedAt: new Date().toISOString(), labels };
+    return { generatedAt: new Date().toISOString(), labels, samples: this.samplesByLabel() };
   }
 
   assertWithinBudget(label: string, budgetMs: number = DEFAULT_LATENCY_BUDGET_MS): LatencyStats {
@@ -129,30 +117,48 @@ export class LatencyRecorder {
     return stats;
   }
 
-  /** Writes this run's samples merged with what earlier spec files already wrote. */
+  /**
+   * Writes this recorder's samples on top of what earlier spec files of the same run wrote.
+   * The file is removed once per run by the Jest global setup, so runs never mix.
+   */
   flush(): void {
     mkdirSync(dirname(this.resultsPath), { recursive: true });
     this.baseline ??= this.readExisting();
-    const baseline = this.baseline;
-    const labels: Record<string, LatencyStats> = { ...baseline };
-    for (const [label, samples] of this.samples) {
-      labels[label] = mergeStats(baseline[label], summarizeLatencies(samples));
+    const all: Record<string, number[]> = {};
+    for (const [label, samples] of Object.entries(this.baseline)) {
+      all[label] = [...samples];
     }
-    const report: LatencyReport = { generatedAt: new Date().toISOString(), labels };
-    writeFileSync(this.resultsPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+    for (const [label, samples] of this.samples) {
+      all[label] = [...(all[label] ?? []), ...samples];
+    }
+    const labels: Record<string, LatencyStats> = {};
+    for (const [label, samples] of Object.entries(all)) {
+      labels[label] = summarizeLatencies(samples);
+    }
+    const report: LatencyReport = { generatedAt: new Date().toISOString(), labels, samples: all };
+    writeFileSync(
+      this.resultsPath,
+      `${JSON.stringify(report, null, 2)}
+`,
+      'utf8',
+    );
   }
 
   reset(): void {
     this.samples.clear();
   }
 
-  private readExisting(): Record<string, LatencyStats> {
+  private samplesByLabel(): Record<string, number[]> {
+    return Object.fromEntries([...this.samples].map(([label, samples]) => [label, [...samples]]));
+  }
+
+  private readExisting(): Record<string, number[]> {
     if (!existsSync(this.resultsPath)) {
       return {};
     }
     try {
       const parsed = JSON.parse(readFileSync(this.resultsPath, 'utf8')) as Partial<LatencyReport>;
-      return parsed.labels ?? {};
+      return parsed.samples ?? {};
     } catch {
       return {};
     }

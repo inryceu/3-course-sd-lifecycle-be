@@ -7,13 +7,23 @@ import { OUTBOX_CONFIG, OutboxConfig } from '@common/outbox/outbox.config';
 import { OutboxWorker } from '@common/outbox/outbox.worker';
 import { DataSource } from 'typeorm';
 import { JiraStub } from '../component/jira-sync/support/jira-stub';
-import { SeedContext, seedBoard } from '../component/jira-sync/support/seed';
+import {
+  ALL_STATUSES,
+  DOING,
+  DONE,
+  makeTransition,
+  outboxRows,
+  TODO,
+} from '../component/jira-sync/support/fixtures';
+import { SeedContext, seedBoard, waitFor, waitForCall } from '../component/jira-sync/support/seed';
 import { bearer, BoardBody, createCard, PREFIX, registerUser, TestUser } from '../helpers';
 import { assertWithinBudget, record } from './support/latency';
-import { createStatusFactory } from './support/status-factory';
 
 const CLOUD_ID = 'cloud-outbound-test';
 const BUDGET_MS = 5000;
+/** Above the budget: only the immediate wake-up after a move can deliver within it. */
+const POLL_INTERVAL_SECONDS = 30;
+const SAMPLES = 5;
 
 interface BoardCard {
   id: string;
@@ -30,9 +40,12 @@ interface BoardView {
   columns: BoardColumn[];
 }
 
-describe('jira-outbound (system, real gateway + stub)', () => {
+interface SyncLogPage {
+  items: Array<{ direction: string; status: string; payload: Record<string, unknown> }>;
+}
+
+describe('jira-outbound (system, real gateway + stub, real outbox worker)', () => {
   const stub = new JiraStub({ baseUrl: '', cloudId: CLOUD_ID });
-  const { TODO, DOING, DONE, ALL_STATUSES, makeTransition } = createStatusFactory();
 
   let app: INestApplication;
   let server: ReturnType<INestApplication['getHttpServer']>;
@@ -114,8 +127,17 @@ describe('jira-outbound (system, real gateway + stub)', () => {
   const transitionCalls = () =>
     stub.findCalls((c) => c.method === 'POST' && c.path.includes('/transitions'));
 
+  const syncLogs = async (boardId: string): Promise<SyncLogPage['items']> => {
+    const resp = await request(server)
+      .get(`${PREFIX}/jira/sync-logs`)
+      .query({ boardId })
+      .set(bearer(admin))
+      .expect(200);
+    return (resp.body as SyncLogPage).items;
+  };
+
   beforeAll(async () => {
-    process.env.OUTBOX_POLL_INTERVAL_SECONDS = '0';
+    process.env.OUTBOX_POLL_INTERVAL_SECONDS = String(POLL_INTERVAL_SECONDS);
     await stub.start();
     process.env.JIRA_AUTH_BASE_URL = stub.url;
     process.env.JIRA_API_BASE_URL = stub.url;
@@ -129,7 +151,11 @@ describe('jira-outbound (system, real gateway + stub)', () => {
     dataSource = app.get(DataSource);
     worker = app.get(OutboxWorker);
 
-    expect(app.get<OutboxConfig>(OUTBOX_CONFIG).pollIntervalSeconds).toBe(0);
+    // The worker's own poller is running (started at bootstrap) but will not fire again within
+    // the budget, so a delivery below 5 s can only come from JiraStatusSyncListener -> kick().
+    expect(app.get<OutboxConfig>(OUTBOX_CONFIG).pollIntervalSeconds * 1000).toBeGreaterThan(
+      BUDGET_MS,
+    );
 
     admin = await registerUser(app, 'outbound-admin');
   });
@@ -145,36 +171,49 @@ describe('jira-outbound (system, real gateway + stub)', () => {
 
   beforeEach(() => {
     stub.reset();
-    stub.setMode('normal');
     stub.seedProject({ id: '40000', key: 'OUT', name: 'Outbound Project', statuses: ALL_STATUSES });
   });
 
-  it('move linked card to another column -> stub receives transition (FR-06)', async () => {
-    seedIssues(3);
+  it('move linked card -> the running worker is kicked and the stub receives the transition within the budget (FR-06)', async () => {
+    seedIssues(3 * SAMPLES);
     const board = await linkedBoard();
     await importBoard(board.id);
 
     const view = await getBoardView(board.id);
-    const card = column(view, 'TODO').cards[0];
+    const todoCards = column(view, 'TODO').cards;
     const target = column(view, 'IN_PROGRESS');
-    expect(card.jiraIssueKey).toBeTruthy();
+    expect(todoCards.length).toBeGreaterThanOrEqual(SAMPLES);
 
-    const tStart = Date.now();
-    await moveCard(card.id, target.id);
-    // Poll interval is 0 in tests: drain() stands in for the periodic worker.
-    // Production adds up to OUTBOX_POLL_INTERVAL_SECONDS to this figure.
-    await worker.drain();
+    const moved: string[] = [];
+    for (const card of todoCards.slice(0, SAMPLES)) {
+      const issueKey = card.jiraIssueKey;
+      if (!issueKey) {
+        throw new Error('Imported card has no jiraIssueKey');
+      }
 
-    const calls = transitionCalls();
-    expect(calls).toHaveLength(1);
-    const call = calls[0];
-    expect(call.path).toContain(`/issue/${card.jiraIssueKey}/transitions`);
-    expect(call.body).toHaveProperty('transition.id', makeTransition(DOING).id);
-
-    record('move->stub', call.receivedAt - tStart);
+      const tStart = Date.now();
+      await moveCard(card.id, target.id);
+      // No drain(): the transition goes out through the worker the listener wakes.
+      const call = await waitForCall(
+        stub,
+        (c) => c.method === 'POST' && c.path.endsWith(`/issue/${issueKey}/transitions`),
+        BUDGET_MS,
+      );
+      expect(call.body).toHaveProperty('transition.id', makeTransition(DOING).id);
+      record('move->stub', call.receivedAt - tStart);
+      moved.push(issueKey);
+    }
     assertWithinBudget('move->stub', BUDGET_MS);
+    expect(transitionCalls()).toHaveLength(SAMPLES);
 
-    // TODO(agent): assert the sync-log entry via GET /jira/sync-logs (see notes).
+    // The sync log (checklist step 4) shows one `transitioned` entry per moved issue.
+    await waitFor(async () => {
+      const done = (await syncLogs(board.id)).filter((l) => l.payload.outcome === 'transitioned');
+      return done.length >= SAMPLES;
+    }, BUDGET_MS);
+    const entries = (await syncLogs(board.id)).filter((l) => l.payload.outcome === 'transitioned');
+    expect(entries.map((l) => l.payload.issueKey).sort()).toEqual([...moved].sort());
+    expect(entries.every((l) => l.direction === 'TO_JIRA' && l.status === 'SUCCESS')).toBe(true);
   });
 
   it('same-column move does NOT call Jira', async () => {
@@ -185,8 +224,8 @@ describe('jira-outbound (system, real gateway + stub)', () => {
     const view = await getBoardView(board.id);
     const todo = column(view, 'TODO');
     await moveCard(todo.cards[0].id, todo.id);
-    await worker.drain();
 
+    expect(await outboxRows(dataSource, board.id)).toHaveLength(0);
     expect(transitionCalls()).toHaveLength(0);
   });
 
@@ -198,8 +237,8 @@ describe('jira-outbound (system, real gateway + stub)', () => {
 
     const card = await createCard(app, admin, todo.id, 'Manual card');
     await moveCard(card.id, inProgress.id);
-    await worker.drain();
 
+    expect(await outboxRows(dataSource, board.id)).toHaveLength(0);
     expect(transitionCalls()).toHaveLength(0);
   });
 });

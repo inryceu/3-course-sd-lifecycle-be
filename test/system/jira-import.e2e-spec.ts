@@ -7,38 +7,20 @@ import { configureApp } from '@/app.setup';
 import { OUTBOX_CONFIG, OutboxConfig } from '@common/outbox/outbox.config';
 import { OutboxWorker } from '@common/outbox/outbox.worker';
 import { CardEntity } from '@/modules/boards/infrastructure/persistence/card.entity';
-import { JiraStub, JiraStatus, JiraTransition } from '../component/jira-sync/support/jira-stub';
+import { JiraStub } from '../component/jira-sync/support/jira-stub';
+import {
+  ALL_STATUSES,
+  DONE,
+  DOING,
+  makeTransition,
+  TODO,
+} from '../component/jira-sync/support/fixtures';
 import { SeedContext, seedBoard } from '../component/jira-sync/support/seed';
 import { bearer, BoardBody, PREFIX, registerUser, TestUser } from '../helpers';
 import { measure } from './support/latency';
 
 const CLOUD_ID = 'cloud-system-test';
-
-function makeStatus(id: string, name: string, key: string): JiraStatus {
-  return {
-    id,
-    name,
-    statusCategory: { id: key === 'done' ? 3 : key === 'indeterminate' ? 2 : 1, key, name: key },
-  };
-}
-
-const TODO = makeStatus('1', 'To Do', 'new');
-const DOING = makeStatus('3', 'In Progress', 'indeterminate');
-const DONE = makeStatus('9', 'Done', 'done');
-const ALL_STATUSES = [TODO, DOING, DONE];
-
-function makeTransition(to: JiraStatus): JiraTransition {
-  return {
-    id: `${to.id}1`,
-    name: `To ${to.name}`,
-    to,
-    hasScreen: false,
-    isGlobal: true,
-    isInitial: false,
-    isConditional: false,
-    isAvailable: true,
-  };
-}
+const LATENCY_SAMPLES = 5;
 
 describe('jira-import (system, real gateway + stub)', () => {
   const stub = new JiraStub({ baseUrl: '', cloudId: CLOUD_ID });
@@ -222,5 +204,22 @@ describe('jira-import (system, real gateway + stub)', () => {
       .getRepository(CardEntity)
       .find({ where: { boardId: board.id } });
     expect(cardsInDb.length).toBe(55);
+  });
+
+  it('records the import latency over more runs (each on a fresh board of the same project)', async () => {
+    seedIssues(55);
+
+    // The first import is measured in the test above; add the remaining samples.
+    for (let run = 1; run < LATENCY_SAMPLES; run++) {
+      const board = await linkedBoard();
+      const resp = await measure('jira-import', () =>
+        request(server)
+          .post(`${PREFIX}/jira/import`)
+          .set(bearer(admin))
+          .send({ boardId: board.id, projectKey: 'IMP' })
+          .expect(200),
+      );
+      expect(resp.body).toEqual({ imported: 55, created: 55, updated: 0, skipped: 0 });
+    }
   });
 });

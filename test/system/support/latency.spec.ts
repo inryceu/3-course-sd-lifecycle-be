@@ -4,13 +4,18 @@ import { join } from 'node:path';
 import { LatencyRecorder, LatencyReport, summarizeLatencies } from './latency';
 
 describe('summarizeLatencies', () => {
-  it('computes count, min, average and max', () => {
+  it('computes count, min, median, average and max', () => {
     expect(summarizeLatencies([12, 4, 20])).toEqual({
       count: 3,
       min: 4,
+      median: 12,
       avg: 12,
       max: 20,
     });
+  });
+
+  it('takes the middle of the two central samples as the median of an even set', () => {
+    expect(summarizeLatencies([40, 10, 20, 30]).median).toBe(25);
   });
 
   it('rejects an empty sample set', () => {
@@ -45,14 +50,15 @@ describe('LatencyRecorder', () => {
     recorder.record('move', 30);
     recorder.record('comment', 5);
 
-    expect(recorder.stats('move')).toEqual({ count: 2, min: 10, avg: 20, max: 30 });
-    expect(recorder.stats('comment')).toEqual({ count: 1, min: 5, avg: 5, max: 5 });
+    expect(recorder.stats('move')).toEqual({ count: 2, min: 10, median: 20, avg: 20, max: 30 });
+    expect(recorder.stats('comment')).toEqual({ count: 1, min: 5, median: 5, avg: 5, max: 5 });
 
     const persisted = JSON.parse(readFileSync(resultsPath, 'utf8')) as LatencyReport;
     expect(persisted.labels).toEqual({
-      move: { count: 2, min: 10, avg: 20, max: 30 },
-      comment: { count: 1, min: 5, avg: 5, max: 5 },
+      move: { count: 2, min: 10, median: 20, avg: 20, max: 30 },
+      comment: { count: 1, min: 5, median: 5, avg: 5, max: 5 },
     });
+    expect(persisted.samples).toEqual({ move: [10, 30], comment: [5] });
     expect(Date.parse(persisted.generatedAt)).not.toBeNaN();
   });
 
@@ -64,7 +70,7 @@ describe('LatencyRecorder', () => {
     });
 
     expect(result).toBe('moved');
-    expect(recorder.stats('move')).toEqual({ count: 1, min: 75, avg: 75, max: 75 });
+    expect(recorder.stats('move')).toEqual({ count: 1, min: 75, median: 75, avg: 75, max: 75 });
   });
 
   it('measure records elapsed time when the callback fails', async () => {
@@ -76,7 +82,7 @@ describe('LatencyRecorder', () => {
       }),
     ).rejects.toThrow('boom');
 
-    expect(recorder.stats('move')).toEqual({ count: 1, min: 30, avg: 30, max: 30 });
+    expect(recorder.stats('move')).toEqual({ count: 1, min: 30, median: 30, avg: 30, max: 30 });
   });
 
   it('assertWithinBudget passes at the budget and fails above it', () => {
@@ -89,5 +95,18 @@ describe('LatencyRecorder', () => {
 
   it('assertWithinBudget rejects labels without samples', () => {
     expect(() => recorder.assertWithinBudget('missing', 5_000)).toThrow(/no latency samples/i);
+  });
+
+  it('adds the samples of a second recorder (another spec file) instead of replacing them', () => {
+    recorder.record('move', 10);
+    recorder.record('move', 50);
+
+    const other = new LatencyRecorder({ resultsPath });
+    other.record('move', 30);
+    other.record('import', 7);
+
+    const persisted = JSON.parse(readFileSync(resultsPath, 'utf8')) as LatencyReport;
+    expect(persisted.samples).toEqual({ move: [10, 50, 30], import: [7] });
+    expect(persisted.labels.move).toEqual({ count: 3, min: 10, median: 30, avg: 30, max: 50 });
   });
 });
