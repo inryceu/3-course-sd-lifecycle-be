@@ -108,6 +108,41 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # ---------------------------------------------------------------------------
+  # PostgreSQL backup: pg_dump -Fc daily at 03:00 Europe/Kyiv, 7-day retention.
+  # Manual run: docker compose exec backup db-backup.sh  (docs/runbooks/db-restore.md)
+  # ---------------------------------------------------------------------------
+  backup:
+    build:
+      context: .
+      dockerfile: docker/backup/Dockerfile
+    container_name: boardsync-full-backup
+    environment:
+      TZ: Europe/Kyiv
+      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-0 3 * * *}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      PGHOST: postgres
+      PGUSER: boardsync
+      PGPASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env.full}
+      PGDATABASE: boardsync
+    volumes:
+      - boardsync-full-backups:/backups
+    networks:
+      - boardsync_full
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # Healthy only if a backup succeeded in the last 26 h. The container takes one backup at
+      # start, so it is healthy within seconds (`up --wait` works) and unhealthy after 2 min if that failed.
+      test: ["CMD-SHELL", "[ -n \"$$(find /backups/.last-success -mmin -1560 2>/dev/null)\" ]"]
+      interval: 1h
+      timeout: 10s
+      retries: 1
+      start_period: 2m
+      start_interval: 3s
+    restart: unless-stopped
+
 networks:
   boardsync_full:
     name: boardsync-full-network
@@ -115,3 +150,5 @@ networks:
 volumes:
   postgres_data:
     name: boardsync-postgres-full-data
+  boardsync-full-backups:
+    name: boardsync-full-backups

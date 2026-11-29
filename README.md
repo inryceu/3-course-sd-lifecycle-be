@@ -167,6 +167,10 @@ docker compose -f docker-compose.prod.yml up -d --wait
 
 The self-signed certificate makes browsers and curl complain (`curl -k`). Stop with `docker compose -f docker-compose.prod.yml down` (`-v` deletes the data). What was verified, with the commands: [`docs/tls-verification.md`](docs/tls-verification.md).
 
+### Database backup and restore
+
+Every stack has a `backup` service: `pg_dump -Fc` daily at 03:00 Europe/Kyiv into a named volume, 7-day retention, healthcheck on the last success. Manual run: `docker compose exec backup db-backup.sh`; restore: `docker compose exec backup db-restore.sh --yes`. Commands per stack and failure handling: [`docs/runbooks/db-restore.md`](docs/runbooks/db-restore.md).
+
 ## Diagrams & verification
 
 - **PlantUML sources:** `docs/declarative/` (component, class, sequence, state)
