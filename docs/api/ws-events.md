@@ -17,7 +17,7 @@ const socket = io(`${WS_ORIGIN}/realtime`, { auth: { token: accessToken } });
 ```
 
 - Missing, invalid, expired or unknown-user token → the server closes the connection (client receives `connect_error`/`disconnect`).
-- The token lifetime is at most one hour; when it expires the client must reconnect with a new token after logging in again.
+- The token is checked only at the handshake, so the server closes the socket itself when the token's `exp` passes: it first sends **`auth.expired`** with `{ "expiredAt": "<ISO-8601>" }` (outside the event envelope below), then disconnects (`disconnect` reason `io server disconnect`, which Socket.IO clients do not retry on their own). The token lifetime is at most one hour; the client must log in again and reconnect with the new token, then `board:join` again.
 
 ## Rooms
 

@@ -22,12 +22,16 @@ interface SocketData {
   userId: string;
 }
 
+/** Sent just before the server closes a socket whose access token has expired. */
+export const AUTH_EXPIRED_EVENT = 'auth.expired';
+
 /**
  * Socket.IO gateway on the HTTP port, namespace `/realtime` (see docs/api/ws-events.md).
  *
  * - Handshake: a valid access token in `auth.token` (or an Authorization header) is required, the
  *   verification happens in a namespace middleware so an unauthenticated socket never connects.
  * - Rooms: `board:{boardId}` after an access check, and the personal room `user:{userId}`.
+ * - Expiry: the socket is closed when its access token's `exp` passes (after `auth.expired`).
  * - Heartbeat (ping interval/timeout) is set by RealtimeIoAdapter. The gateway keeps no
  *   per-socket state besides `socket.data`; Socket.IO drops a closed socket from all its rooms.
  */
@@ -46,13 +50,14 @@ export class RealtimeGateway implements OnGatewayInit {
   afterInit(namespace: Namespace): void {
     namespace.use((socket, next) => {
       void this.authenticate(socket).then(
-        (userId) => {
-          if (!userId) {
+        (auth) => {
+          if (!auth) {
             next(new Error('unauthorized'));
             return;
           }
-          (socket.data as SocketData).userId = userId;
-          void socket.join(userRoom(userId));
+          (socket.data as SocketData).userId = auth.userId;
+          if (auth.expiresAt !== undefined) this.closeOnExpiry(socket, auth.expiresAt);
+          void socket.join(userRoom(auth.userId));
           next();
         },
         () => next(new Error('unauthorized')),
@@ -113,7 +118,21 @@ export class RealtimeGateway implements OnGatewayInit {
     return (this.server.sockets.get(socketId)?.data as SocketData | undefined)?.userId === userId;
   }
 
-  private async authenticate(socket: Socket): Promise<string | null> {
+  /** The token is checked only at the handshake, so the socket must not outlive it. */
+  private closeOnExpiry(socket: Socket, expiresAt: number): void {
+    const timer = setTimeout(
+      () => {
+        socket.emit(AUTH_EXPIRED_EVENT, { expiredAt: new Date(expiresAt).toISOString() });
+        socket.disconnect(true);
+      },
+      Math.max(0, expiresAt - Date.now()),
+    );
+    socket.once('disconnect', () => clearTimeout(timer));
+  }
+
+  private async authenticate(
+    socket: Socket,
+  ): Promise<{ userId: string; expiresAt?: number } | null> {
     const handshakeToken = (socket.handshake.auth as { token?: unknown } | undefined)?.token;
     const header = socket.handshake.headers.authorization;
     const token =
@@ -129,6 +148,18 @@ export class RealtimeGateway implements OnGatewayInit {
     if (!user) {
       this.logger.debug('Rejected a realtime handshake with an invalid token');
     }
-    return user?.id ?? null;
+    return user ? { userId: user.id, expiresAt: expiryOf(token) } : null;
+  }
+}
+
+/** `exp` (ms) of a JWT the auth facade has already verified; undefined if it carries none. */
+function expiryOf(token: string): number | undefined {
+  try {
+    const { exp } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as {
+      exp?: unknown;
+    };
+    return typeof exp === 'number' ? exp * 1000 : undefined;
+  } catch {
+    return undefined;
   }
 }
