@@ -112,6 +112,7 @@ function setup(
     select: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
+    getExists: jest.fn().mockResolvedValue(false),
     getRawMany: jest.fn().mockResolvedValue((options.owned ?? []).map((id) => ({ id }))),
   };
   const logs = {

@@ -176,8 +176,9 @@ export class JiraCommentSyncService implements OutboxHandler, OnModuleInit {
     const displayName = await this.resolveAuthor(p.authorId, p.commentId);
     const body = plainTextToAdf(`[BoardSync] ${displayName}: ${p.text}`);
 
-    // Only a retried row can follow a POST that Jira applied without answering.
-    if (row.attempts > 0) {
+    // Only a retried row can follow a POST that Jira applied without answering. An Admin requeue
+    // resets `attempts`, so an earlier attempt is also read from this row's sync-log entries.
+    if (row.attempts > 0 || (await this.hadAttempt(row.id, mappingId))) {
       const earlier = await this.findEarlier(row.boardId, issueKey, mappingId, body, ctx);
       if (earlier !== null) return { id: earlier, earlier: true };
     }
@@ -197,6 +198,14 @@ export class JiraCommentSyncService implements OutboxHandler, OnModuleInit {
       }
       throw error;
     }
+  }
+
+  private hadAttempt(outboxId: string, mappingId: string): Promise<boolean> {
+    return this.logs
+      .createQueryBuilder('l')
+      .where('l.mappingId = :mappingId', { mappingId })
+      .andWhere(`l.payload ->> 'outboxId' = :outboxId`, { outboxId })
+      .getExists();
   }
 
   /**
