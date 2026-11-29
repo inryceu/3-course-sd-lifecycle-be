@@ -12,7 +12,7 @@ Every Compose stack (dev, full, prod) has a `backup` service. It runs `scripts/d
 | Atomic | dumped to a hidden `.tmp` file, checked (`pg_restore --list`, size > 0), then renamed; a failed dump never leaves a `boardsync-*.dump` behind |
 | Retention | after a **successful** dump, `boardsync-*.dump` files older than `BACKUP_RETENTION_DAYS` (default 7) days are deleted. A failed run deletes nothing |
 | Failure | the script logs `db-backup: FAILED: ...` and exits non-zero (visible in `docker compose logs backup`) |
-| Monitoring | on success the script touches `/backups/.last-success`. The container healthcheck fails if that file is older than 26 h, so `docker compose ps` shows `backup` as `unhealthy` after a missed day (it shows `starting` until the first successful backup) |
+| Monitoring | on success the script touches `/backups/.last-success`. The container healthcheck fails if that file is older than 26 h, so `docker compose ps` shows `backup` as `unhealthy` after a missed day (the container takes one backup at start, so it is `healthy` a few seconds after `up`; if that first backup fails it turns `unhealthy` after 2 min and `up --wait` fails) |
 
 | Stack | Compose file | Database / user | Password source | Backup volume |
 |---|---|---|---|---|

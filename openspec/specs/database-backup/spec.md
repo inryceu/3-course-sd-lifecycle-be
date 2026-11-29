@@ -35,7 +35,7 @@ The system SHALL delete `boardsync-*.dump` files older than `BACKUP_RETENTION_DA
 The `backup` service SHALL report unhealthy when no backup succeeded in the last 26 hours.
 
 #### Scenario: Missed backups
-- **WHEN** `.last-success` is older than 26 hours or missing past the start period
+- **WHEN** `.last-success` is older than 26 hours or missing after the start period
 - **THEN** the container healthcheck fails
 
 ### Requirement: Restore script and runbook
