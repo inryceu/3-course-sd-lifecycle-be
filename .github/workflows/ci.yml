@@ -254,5 +254,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run pnpm audit
+      # Production dependencies (the runtime image) must have no high advisory; dev tooling no
+      # critical one. Everything below the bar has a decision in EXCEPTIONS.md.
+      - name: Audit production dependencies (high and above)
+        run: pnpm audit --prod --audit-level=high
+
+      - name: Audit all dependencies (critical)
         run: pnpm audit --audit-level=critical
