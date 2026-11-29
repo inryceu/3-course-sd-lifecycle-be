@@ -1,6 +1,6 @@
 {
   "name": "boardsync-backend",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "BoardSync - Kanban board with bidirectional Jira synchronization (Backend)",
   "private": true,
   "scripts": {
@@ -16,6 +16,8 @@
     "test:e2e": "jest --config ./test/jest-e2e.json --runInBand",
     "test:component": "jest --config ./test/jest-e2e.json --runInBand test/component",
     "test:api": "node scripts/run-api-tests.mjs",
+    "demo": "bash scripts/demo-up.sh",
+    "demo:down": "bash scripts/demo-up.sh --down",
     "typecheck": "tsc --noEmit",
     "migration:generate": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:generate -d src/config/database-config.ts",
     "migration:run": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:run -d src/config/database-config.ts",
@@ -65,7 +67,7 @@
     "@types/express": "^4.17.21",
     "@types/jest": "^29.5.11",
     "@types/node": "^20.10.6",
-    "@types/passport-jwt": "^4.0.0",
+    "@types/passport-jwt": "^4.0.2",
     "@types/supertest": "^6.0.2",
     "@typescript-eslint/eslint-plugin": "^6.17.0",
     "@typescript-eslint/parser": "^6.17.0",

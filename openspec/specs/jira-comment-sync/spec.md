@@ -7,22 +7,22 @@ Mirrors user-authored card comments to the linked Jira issue with explicit Board
 
 ### Requirement: Mirror only user comments on linked cards
 
-The system SHALL mirror a `card.commented` event only when its origin is `user` and the card has a `jira_issue_mappings` row for its board. Jira-originated events SHALL NOT call Jira. A card without a mapping SHALL be skipped without a Jira call or sync-log row.
+The system SHALL queue a Jira comment mirror only for a comment created by a user request on a card that has a `jiraIssueKey` on a board with a `jiraProjectKey`: one `ADD_COMMENT` `sync_outbox` row written in the same transaction as the comment. Comments that do not come from a user request SHALL NOT be queued. When the handler finds no `jira_issue_mappings` row for the card's issue, it SHALL finish the row without a Jira call or sync-log row.
 
 #### Scenario: User comments on a linked card
 
 - **WHEN** a user creates a comment on a card linked to a Jira issue
-- **THEN** exactly one add-comment request is sent to that issue
+- **THEN** one `PENDING` `ADD_COMMENT` row is written with the comment, and exactly one add-comment request is sent to that issue once the worker runs it
 
 #### Scenario: Jira-originated event
 
 - **WHEN** a `card.commented` event has origin `jira`
-- **THEN** no Jira call is made and no sync-log row is written
+- **THEN** no outbox row is written and no Jira call is made
 
 #### Scenario: Card without a Jira mapping
 
-- **WHEN** a user comments on a card that has no Jira issue mapping
-- **THEN** no Jira call is made, no sync-log row is written, and a debug message is logged
+- **WHEN** a user comments on a card that has no Jira issue key
+- **THEN** no outbox row is written, no Jira call is made and no sync-log row is written
 
 ### Requirement: Preserve the comment author in Jira
 
@@ -50,7 +50,7 @@ The Jira body SHALL be an ADF document containing `[BoardSync] <display name>: <
 
 ### Requirement: Mark the comment synced only after Jira accepts it
 
-The system SHALL set the source comment's `syncedToJira` flag to true through `BOARDS_FACADE.markCommentSynced(cardId, commentId): Promise<void>` only after Jira returns a successful add-comment response. A failed or skipped attempt SHALL leave the flag false.
+The system SHALL set the source comment's `syncedToJira` flag to true through `BOARDS_FACADE.markCommentSynced(cardId, commentId): Promise<void>` only after Jira returns a successful add-comment response, or after a retried attempt finds the comment its earlier attempt created. A failed or skipped attempt SHALL leave the flag false.
 
 #### Scenario: Jira accepts the comment
 
@@ -64,7 +64,7 @@ The system SHALL set the source comment's `syncedToJira` flag to true through `B
 
 ### Requirement: Record every outbound comment attempt
 
-The system SHALL write exactly one `TO_JIRA` sync-log row per Jira add-comment attempt: `SUCCESS` when Jira accepts, `FAILED` otherwise. Success payloads SHALL include `commentId`, `cardId`, `issueKey`, the returned `jiraCommentId` and `latencyMs`; failure payloads SHALL include `commentId`, `cardId`, `issueKey`, `reason` and `latencyMs`, plus `errorMessage`. `mappingId` SHALL identify the card-issue mapping.
+The system SHALL write exactly one `TO_JIRA` sync-log row per `ADD_COMMENT` handler attempt that reaches a mapped issue: `SUCCESS` when Jira accepts or the earlier attempt's comment is found, `FAILED` otherwise. Every payload SHALL include `outboxId`, `attempt`, `commentId`, `cardId`, `issueKey` and `latencyMs`; success payloads SHALL include the `jiraCommentId` (and `outcome: 'already-posted'` when found instead of posted); failure payloads SHALL include `reason`, `errorCode` and `retryable`, plus `errorMessage`. `mappingId` SHALL identify the card-issue mapping.
 
 #### Scenario: Successful attempt is logged
 
@@ -74,7 +74,7 @@ The system SHALL write exactly one `TO_JIRA` sync-log row per Jira add-comment a
 #### Scenario: Failed attempt is logged
 
 - **WHEN** the add-comment call fails
-- **THEN** one `TO_JIRA`/`FAILED` row contains the comment, card, issue, failure reason, error message and latency
+- **THEN** one `TO_JIRA`/`FAILED` row contains the comment, card, issue, failure reason, error code, retryable flag, error message and latency
 
 #### Scenario: Skipped cards are not attempts
 
@@ -83,32 +83,32 @@ The system SHALL write exactly one `TO_JIRA` sync-log row per Jira add-comment a
 
 ### Requirement: Use stable failure reasons for recovery
 
-Every failed attempt SHALL record one of `invalid issue key`, `issue not found`, `missing scope`, `not connected`, `deadline exceeded`, `jira error` or `sync failed` in `payload.reason`, so later recovery can classify the failure without parsing messages. When the add-comment request timed out after it was sent, the payload SHALL also carry `outcome: 'unknown'` (Jira may have stored the comment), the same marker the status sync uses; recovery SHALL NOT blindly re-post such rows.
+Every failed attempt SHALL record one of `invalid issue key`, `issue not found`, `missing scope`, `not connected`, `deadline exceeded`, `jira error` or `sync failed` in `payload.reason`. `invalid issue key`, `issue not found` and `missing scope` SHALL dead-letter the row; the others SHALL be retried. When the add-comment request timed out after it was sent, the payload SHALL also carry `outcome: 'unknown'` (Jira may have stored the comment); the retry SHALL look for that comment before posting.
 
 #### Scenario: Unknown issue
 
 - **WHEN** Jira answers 404 for the mapped issue key
-- **THEN** the failure reason is `issue not found`
+- **THEN** the failure reason is `issue not found` and the row becomes `DEAD`
 
 #### Scenario: Missing scope
 
 - **WHEN** the connection lacks `write:jira-work` (403 `missing_scope`)
-- **THEN** the failure reason is `missing scope`
+- **THEN** the failure reason is `missing scope` and the row becomes `DEAD`
 
 #### Scenario: Not connected
 
 - **WHEN** the board has no Jira connection or it must be reconnected
-- **THEN** the failure reason is `not connected`
+- **THEN** the failure reason is `not connected` and the row is retried
 
 #### Scenario: Timeout after the request was sent
 
 - **WHEN** the add-comment request times out
-- **THEN** the failure reason is `deadline exceeded` and the payload has `outcome: 'unknown'`
+- **THEN** the failure reason is `deadline exceeded`, the payload has `outcome: 'unknown'` and the row is retried
 
 #### Scenario: Gateway failure
 
 - **WHEN** the add-comment call fails with a typed Jira or network error
-- **THEN** the failure reason is `jira error`
+- **THEN** the failure reason is `jira error` and the row is retried
 
 #### Scenario: Unexpected local failure
 
@@ -117,7 +117,7 @@ Every failed attempt SHALL record one of `invalid issue key`, `issue not found`,
 
 ### Requirement: Bound comment mirroring to five seconds
 
-The system SHALL measure from the event's `occurredAt` and give the Jira add-comment call only the time remaining in a five-second budget. When the remaining budget is below the minimum needed, it SHALL not start the call and SHALL record `deadline exceeded`. It SHALL warn when a completed attempt exceeds 5000 ms.
+Each `ADD_COMMENT` attempt SHALL give its Jira calls only the time remaining in the outbox attempt budget (5000 ms). When the remaining budget is below the minimum needed, it SHALL not start the call and SHALL record a retryable `deadline exceeded`. It SHALL warn when a completed attempt exceeds 5000 ms.
 
 #### Scenario: Budget exhausted before the call
 
@@ -136,7 +136,7 @@ The system SHALL measure from the event's `occurredAt` and give the Jira add-com
 
 ### Requirement: Do not block comment creation
 
-The system SHALL start comment mirroring without making the comment-create request wait for Jira. A mirroring failure SHALL NOT fail or roll back the local comment.
+The comment-create request SHALL NOT call Jira. It SHALL commit the comment and its outbox row together and wake the outbox worker after the commit. A Jira failure SHALL NOT fail or roll back the local comment.
 
 #### Scenario: Slow Jira does not delay comment creation
 
@@ -145,24 +145,38 @@ The system SHALL start comment mirroring without making the comment-create reque
 
 #### Scenario: Mirroring failure does not fail creation
 
-- **WHEN** the Jira mirror throws
-- **THEN** the local comment remains created and a failure is logged
+- **WHEN** Jira is unreachable
+- **THEN** the local comment remains created and its outbox row stays `PENDING`
 
-### Requirement: Attempt each comment at most once
+### Requirement: Retry comment mirrors without duplicates
 
-The system SHALL make at most one Jira add-comment call per event and SHALL NOT retry a rejected, timed-out, or failed call in this change. It SHALL NOT store a local `jiraCommentId` column; the returned id is recorded only in the success sync-log payload.
+The system SHALL retry a transiently failed `ADD_COMMENT` row with the outbox backoff and retry window and SHALL NOT create a second Jira comment for one BoardSync comment. Before posting on a retried attempt (`attempts > 0`) the handler SHALL read the issue's newest comments; a comment whose plain text equals the body it would post and whose id is not already recorded as `jiraCommentId` for another comment SHALL be taken as the earlier attempt's result. Comment rows SHALL NOT be coalesced, superseded or merged; each comment is posted in the order it was created, after the earlier outbox rows of its card.
 
-#### Scenario: Jira server error
+#### Scenario: Jira outage does not lose a comment
 
-- **WHEN** the add-comment call returns a server error
-- **THEN** exactly one call is made and one `FAILED` row is written
+- **WHEN** a user comments on a linked card while Jira is unreachable and Jira comes back within the retry window
+- **THEN** the row stays `PENDING` during the outage and the comment is posted exactly once after recovery
 
-#### Scenario: Timeout after sending
+#### Scenario: Earlier attempt landed
 
-- **WHEN** the add-comment request times out after being sent
-- **THEN** no retry is made, the comment stays unsynced, and the failure is logged
+- **WHEN** an attempt timed out after Jira stored the comment and the row is retried
+- **THEN** no second add-comment call is made, the comment is marked synced and the attempt is logged `SUCCESS` with `outcome: 'already-posted'`
 
-#### Scenario: No local Jira comment id
+#### Scenario: Identical earlier comment is not mistaken
 
-- **WHEN** Jira accepts a comment
-- **THEN** the returned id is stored only in the sync-log payload and no schema change is required
+- **WHEN** the same author posted the same text before and that Jira comment is recorded for the earlier BoardSync comment
+- **THEN** the retry posts a new Jira comment
+
+#### Scenario: Two comments while Jira is down
+
+- **WHEN** two comments are created on one card during an outage
+- **THEN** two rows are queued and both comments are posted, in creation order
+
+### Requirement: Dead-letter comment mirrors visibly
+
+A dead-lettered `ADD_COMMENT` row SHALL notify every board Admin and the comment author when the author is not an Admin with `jira.sync.failed`, and SHALL be listed and requeueable through the Admin outbox API like a transition.
+
+#### Scenario: Permanent failure notifies
+
+- **WHEN** Jira answers 404 for the comment's issue
+- **THEN** the row becomes `DEAD` and the Admins and the author receive one `jira.sync.failed` notification each

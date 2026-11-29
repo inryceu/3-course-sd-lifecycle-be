@@ -279,6 +279,7 @@ export class JiraGatewayHttpClient implements JiraGateway {
       path: `${this.issuePath(input.issueIdOrKey)}/comment${suffix ? `?${suffix}` : ''}`,
       scope: SCOPE_READ,
       idempotent: true,
+      timeBudgetMs: input.timeBudgetMs,
     });
     return {
       comments: result.comments ?? [],

@@ -62,11 +62,18 @@ describe('JiraOutboxDeadLetterListener', () => {
     expect(gone.boards.notifyUser).not.toHaveBeenCalled();
   });
 
-  it('ignores other operations and rows without an actor', async () => {
+  it('notifies the Admins and the author of a dead comment mirror (KAN-69)', async () => {
     const { listener, boards } = setup();
-    await listener.notify(row({ operation: 'ADD_COMMENT' }));
-    expect(boards.notifyBoardAdmins).not.toHaveBeenCalled();
+    await listener.notify(row({ operation: 'ADD_COMMENT', actorId: 'author' }));
+    const payload = expect.objectContaining({ operation: 'ADD_COMMENT', jiraIssueKey: 'KAN-1' });
+    expect(boards.notifyBoardAdmins).toHaveBeenCalledWith('b1', 'jira.sync.failed', payload);
+    expect(boards.notifyUser).toHaveBeenCalledWith('author', 'b1', 'jira.sync.failed', payload);
+  });
+
+  it('notifies only the Admins for a row without an actor', async () => {
+    const { listener, boards } = setup();
     await listener.notify(row({ actorId: null }));
+    expect(boards.notifyBoardAdmins).toHaveBeenCalledTimes(1);
     expect(boards.notifyUser).not.toHaveBeenCalled();
   });
 

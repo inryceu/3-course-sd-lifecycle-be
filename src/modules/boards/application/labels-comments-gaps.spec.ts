@@ -198,6 +198,8 @@ function commentsSetup(role = BoardRole.MEMBER) {
     boards as unknown as Repository<BoardEntity>,
     access(role),
     { publish } as unknown as EventPublisher,
+    undefined as never,
+    undefined as never,
   );
   return { service, qb, comments, cards, publish };
 }

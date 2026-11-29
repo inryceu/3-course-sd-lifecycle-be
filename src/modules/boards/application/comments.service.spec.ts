@@ -40,6 +40,8 @@ describe('CommentsService', () => {
       boards,
       access(BoardRole.MEMBER),
       publisher,
+      undefined as never,
+      undefined as never,
     );
     const result = await service.create('u1', 'c1', 'Hi');
 
@@ -47,6 +49,63 @@ describe('CommentsService', () => {
     expect(publisher.publish).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'card.commented', origin: 'user' }),
     );
+  });
+
+  describe('Jira-linked card (KAN-69)', () => {
+    const linked = (jiraProjectKey: string | null) => {
+      const saved = {
+        id: 'cm1',
+        cardId: 'c1',
+        authorId: 'u1',
+        text: 'Hi',
+        syncedToJira: false,
+        createdAt: new Date(),
+      };
+      const manager = {
+        save: jest.fn().mockResolvedValue(saved),
+        findOne: jest.fn().mockResolvedValue({ id: 'b1', jiraProjectKey }),
+      };
+      const dataSource = {
+        transaction: jest.fn((work: (m: typeof manager) => unknown) => work(manager)),
+      };
+      const outbox = { enqueue: jest.fn().mockResolvedValue({ id: 'o1', coalesced: false }) };
+      const service = new CommentsService(
+        repo<CommentEntity>({ create: jest.fn().mockReturnValue(saved), save: jest.fn() }),
+        repo<CardEntity>({
+          findOne: jest.fn().mockResolvedValue({ id: 'c1', boardId: 'b1', jiraIssueKey: 'KAN-1' }),
+        }),
+        boards,
+        access(BoardRole.MEMBER),
+        events(),
+        dataSource as never,
+        outbox as never,
+      );
+      return { service, manager, outbox };
+    };
+
+    it('writes the comment and its ADD_COMMENT outbox row in one transaction', async () => {
+      const { service, manager, outbox } = linked('KAN');
+      await service.create('u1', 'c1', 'Hi');
+      expect(manager.save).toHaveBeenCalled();
+      expect(outbox.enqueue).toHaveBeenCalledWith(manager, {
+        operation: 'ADD_COMMENT',
+        boardId: 'b1',
+        cardId: 'c1',
+        actorId: 'u1',
+        payload: expect.objectContaining({
+          commentId: 'cm1',
+          jiraIssueKey: 'KAN-1',
+          authorId: 'u1',
+          text: 'Hi',
+        }),
+      });
+    });
+
+    it('does not queue a mirror when the board is not linked to a Jira project', async () => {
+      const { service, outbox } = linked(null);
+      await service.create('u1', 'c1', 'Hi');
+      expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
   });
 
   it('allows the author to delete their comment and publishes board.updated with the board', async () => {
@@ -65,6 +124,8 @@ describe('CommentsService', () => {
       boards,
       access(BoardRole.MEMBER),
       publisher,
+      undefined as never,
+      undefined as never,
     );
     await expect(service.delete('u1', 'c1', 'cm1')).resolves.toBeUndefined();
     expect(publisher.publish).toHaveBeenCalledWith(
@@ -89,6 +150,8 @@ describe('CommentsService', () => {
       boards,
       access(BoardRole.MEMBER),
       events(),
+      undefined as never,
+      undefined as never,
     );
     await expect(service.delete('u1', 'c1', 'cm1')).rejects.toBeInstanceOf(ForbiddenException);
   });
@@ -103,7 +166,15 @@ describe('CommentsService', () => {
     const accessMock = access(null);
     accessMock.requireMember = jest.fn().mockRejectedValue(new NotFoundException());
 
-    const service = new CommentsService(comments, cards, boards, accessMock, events());
+    const service = new CommentsService(
+      comments,
+      cards,
+      boards,
+      accessMock,
+      events(),
+      undefined as never,
+      undefined as never,
+    );
     await expect(service.delete('u1', 'c1', 'cm1')).rejects.toBeInstanceOf(NotFoundException);
     expect(accessMock.requireMember).toHaveBeenCalledWith('u1', 'b1');
   });

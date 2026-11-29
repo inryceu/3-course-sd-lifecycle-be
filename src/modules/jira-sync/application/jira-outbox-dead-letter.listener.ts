@@ -4,7 +4,8 @@ import { OutboxWorker } from '../../../common/outbox/outbox.worker';
 import { BOARDS_FACADE, BoardRole, BoardsFacade } from '../../boards';
 
 /**
- * On a terminal DEAD row notifies every board Admin and, when different, the mover.
+ * On a terminal DEAD row (card move or comment mirror) notifies every board Admin and, when
+ * different, the actor (mover or comment author).
  * Best-effort: a failure is logged and never changes the outbox row.
  */
 @Injectable()
@@ -21,7 +22,6 @@ export class JiraOutboxDeadLetterListener implements OnModuleInit {
   }
 
   async notify(row: SyncOutboxEntity): Promise<void> {
-    if (row.operation !== 'TRANSITION_ISSUE') return;
     const payload = {
       outboxId: row.id,
       boardId: row.boardId,

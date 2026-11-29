@@ -1,12 +1,19 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { SyncOutboxEntity } from '../../../common/outbox/infrastructure/persistence/sync-outbox.entity';
+import {
+  OutboxAttemptContext,
+  OutboxHandler,
+  OutboxHandlerResult,
+} from '../../../common/outbox/outbox-handler';
+import { OutboxHandlerRegistry } from '../../../common/outbox/outbox-handler.registry';
 import { AUTH_FACADE, AuthFacade } from '../../auth';
 import { BOARDS_FACADE, BoardsFacade } from '../../boards';
-import { DomainEventOf } from '../../../common/events/domain-events';
 import {
   JiraClientError,
   JiraGatewayError,
+  JiraRateLimitedError,
   JiraTimeBudgetExceededError,
   JiraTimeoutError,
   JiraUnauthorizedError,
@@ -17,11 +24,15 @@ import {
   SyncLogEntity,
   SyncStatus,
 } from '../infrastructure/persistence/sync-log.entity';
+import { adfToPlainText } from './helpers/adf-to-plain-text';
 import { plainTextToAdf } from './helpers/plain-text-to-adf';
-import { JIRA_GATEWAY, AddCommentInput, AddCommentResult, JiraGateway } from './jira-gateway.port';
+import { JIRA_GATEWAY, JiraCommentBody, JiraGateway } from './jira-gateway.port';
+import { rateLimited } from './jira-status-sync-outbox.handler';
 
-const SYNC_BUDGET_MS = 5_000;
+const SLOW_ATTEMPT_MS = 5_000;
 const MIN_CALL_BUDGET_MS = 250;
+/** Newest Jira comments a retry compares against before it posts again. */
+const DEDUP_WINDOW = 50;
 const ISSUE_KEY_PATTERN = /^[A-Z][A-Z0-9_]{1,9}-\d+$/;
 const UNKNOWN_AUTHOR = 'Unknown user';
 
@@ -34,10 +45,18 @@ type FailureReason =
   | 'jira error'
   | 'sync failed';
 
-interface SyncLogOutcome {
-  status: SyncStatus;
-  payload: Record<string, unknown>;
-  errorMessage: string | null;
+/** `ADD_COMMENT` payload, written by `CommentsService.create` in the comment's transaction. */
+interface CommentPayload {
+  commentId: string;
+  cardId: string;
+  authorId: string;
+  text: string;
+}
+
+interface Failure {
+  reason: FailureReason;
+  result: Extract<OutboxHandlerResult, { status: 'FAILED' }>;
+  extra: Record<string, unknown>;
 }
 
 class SyncFailure extends Error {
@@ -51,12 +70,18 @@ class SyncFailure extends Error {
   }
 }
 
-/** Mirrors one user comment to its card's Jira issue and records the attempt. */
+/**
+ * ADD_COMMENT outbox handler: mirrors one user comment to its card's Jira issue per attempt and
+ * records the attempt. A retried row first looks for the comment an earlier attempt may have
+ * created, so a POST that landed but was not answered is never posted twice.
+ */
 @Injectable()
-export class JiraCommentSyncService {
+export class JiraCommentSyncService implements OutboxHandler, OnModuleInit {
+  readonly operation = 'ADD_COMMENT' as const;
   private readonly logger = new Logger(JiraCommentSyncService.name);
 
   constructor(
+    private readonly registry: OutboxHandlerRegistry,
     @InjectRepository(JiraIssueMappingEntity)
     private readonly links: Repository<JiraIssueMappingEntity>,
     @Inject(JIRA_GATEWAY) private readonly gateway: JiraGateway,
@@ -66,114 +91,177 @@ export class JiraCommentSyncService {
     private readonly logs: Repository<SyncLogEntity>,
   ) {}
 
-  async syncComment(event: DomainEventOf<'card.commented'>): Promise<void> {
-    if (event.origin !== 'user') {
-      return;
+  onModuleInit(): void {
+    this.registry.register(this);
+  }
+
+  async handle(row: SyncOutboxEntity, ctx: OutboxAttemptContext): Promise<OutboxHandlerResult> {
+    const startedAt = Date.now();
+    const p = row.payload as unknown as CommentPayload;
+    const link = await this.links.findOne({
+      where: { boardId: row.boardId, cardId: row.cardId },
+      select: { id: true, jiraIssueKey: true },
+    });
+    if (link === null) {
+      this.logger.debug(`Skipping Jira comment sync for unlinked card ${row.cardId}`);
+      return { status: 'SENT', result: { outcome: 'unlinked' } };
     }
 
-    const startedAt = this.startedAt(event.occurredAt);
-    const deadline = startedAt + SYNC_BUDGET_MS;
-    const commentId = event.payload.id;
-    let mappingId: string | null = null;
-    let issueKey: string | null = null;
-    let outcome: SyncLogOutcome;
+    const issueKey = link.jiraIssueKey;
+    const base = {
+      outboxId: row.id,
+      attempt: ctx.attempt,
+      commentId: p.commentId,
+      cardId: row.cardId,
+      issueKey,
+    };
+    let result: OutboxHandlerResult;
+    let status: SyncStatus;
+    let payload: Record<string, unknown>;
+    let errorMessage: string | null = null;
 
     try {
-      const link = await this.links.findOne({
-        where: { boardId: event.boardId, cardId: event.payload.cardId },
-        select: { id: true, jiraIssueKey: true },
-      });
-      if (link === null) {
-        this.logger.debug(`Skipping Jira comment sync for unlinked card ${event.payload.cardId}`);
-        return;
-      }
-
-      mappingId = link.id;
-      issueKey = link.jiraIssueKey;
-      if (!ISSUE_KEY_PATTERN.test(issueKey)) {
-        throw new SyncFailure('invalid issue key', `"${issueKey}" is not a Jira issue key`);
-      }
-
-      const timeBudgetMs = this.callBudget(deadline);
-      const displayName = await this.resolveAuthor(event.payload.authorId, commentId);
-      const input: AddCommentInput = {
-        boardId: event.boardId,
-        issueIdOrKey: issueKey,
-        body: plainTextToAdf(`[BoardSync] ${displayName}: ${event.payload.text}`),
-        timeBudgetMs,
-      };
-      let created: AddCommentResult;
+      const posted = await this.mirror(row, ctx, p, issueKey, link.id);
       try {
-        created = await this.gateway.addComment(input);
-      } catch (error) {
-        // The POST was sent and aborted: Jira may have stored the comment, so a retry could
-        // duplicate it. Marked like the status sync's `outcome: 'unknown'` so an outbox skips it.
-        if (error instanceof JiraTimeoutError) {
-          throw new SyncFailure('deadline exceeded', error.message, { outcome: 'unknown' });
-        }
-        throw error;
-      }
-
-      try {
-        await this.boards.markCommentSynced(event.payload.cardId, commentId);
+        await this.boards.markCommentSynced(row.cardId, p.commentId);
       } catch (error) {
         this.logger.error(
-          `Jira comment ${created.id} was posted for ${issueKey}, but local comment ${commentId} could not be marked synced: ${this.message(error)}`,
+          `Jira comment ${posted.id} was posted for ${issueKey}, but local comment ${p.commentId} could not be marked synced: ${this.message(error)}`,
         );
       }
-
-      outcome = {
-        status: SyncStatus.SUCCESS,
-        payload: {
-          commentId,
-          cardId: event.payload.cardId,
-          issueKey,
-          jiraCommentId: created.id,
-        },
-        errorMessage: null,
-      };
+      const outcome = posted.earlier ? { outcome: 'already-posted' } : {};
+      result = { status: 'SENT', result: { jiraCommentId: posted.id, ...outcome } };
+      status = SyncStatus.SUCCESS;
+      payload = { ...base, jiraCommentId: posted.id, ...outcome };
     } catch (error) {
       const failure = this.failureFrom(error);
-      outcome = {
-        status: SyncStatus.FAILED,
-        payload: {
-          commentId,
-          cardId: event.payload.cardId,
-          issueKey,
-          reason: failure.reason,
-          ...failure.extra,
-        },
-        errorMessage: failure.message,
+      result = failure.result;
+      status = SyncStatus.FAILED;
+      errorMessage = failure.result.error;
+      payload = {
+        ...base,
+        reason: failure.reason,
+        errorCode: failure.result.errorCode,
+        retryable: failure.result.retryable,
+        ...failure.extra,
       };
     }
 
     const latencyMs = Math.max(0, Date.now() - startedAt);
-    const payload = { ...outcome.payload, latencyMs };
-    const target = issueKey ?? 'unmapped mapping';
+    this.logAttempt(status, { ...payload, latencyMs }, row.boardId, errorMessage);
+    try {
+      await this.logs.save({
+        direction: SyncDirection.TO_JIRA,
+        status,
+        payload: { ...payload, latencyMs },
+        errorMessage,
+        mappingId: link.id,
+      });
+    } catch (error) {
+      this.logger.warn(`Could not write sync log for outbox ${row.id}: ${this.message(error)}`);
+    }
+    return result;
+  }
 
-    if (outcome.status === SyncStatus.FAILED) {
-      const what = payload['outcome'] === 'unknown' ? 'outcome unknown' : 'failed';
-      this.logger.error(
-        `Jira comment sync ${what} for ${target} on board ${event.boardId}: ${String(payload['reason'])}`,
-        outcome.errorMessage ?? undefined,
-      );
-    } else if (latencyMs > SYNC_BUDGET_MS) {
-      this.logger.warn(
-        `Jira comment sync for ${target} on board ${event.boardId} took ${latencyMs}ms`,
-      );
-    } else {
-      this.logger.log(
-        `Jira comment sync for ${target} on board ${event.boardId} completed in ${latencyMs}ms`,
-      );
+  private async mirror(
+    row: SyncOutboxEntity,
+    ctx: OutboxAttemptContext,
+    p: CommentPayload,
+    issueKey: string,
+    mappingId: string,
+  ): Promise<{ id: string; earlier: boolean }> {
+    if (!ISSUE_KEY_PATTERN.test(issueKey)) {
+      throw new SyncFailure('invalid issue key', `"${issueKey}" is not a Jira issue key`);
+    }
+    const displayName = await this.resolveAuthor(p.authorId, p.commentId);
+    const body = plainTextToAdf(`[BoardSync] ${displayName}: ${p.text}`);
+
+    // Only a retried row can follow a POST that Jira applied without answering. An Admin requeue
+    // resets `attempts`, so an earlier attempt is also read from this row's sync-log entries.
+    if (row.attempts > 0 || (await this.hadAttempt(row.id, mappingId))) {
+      const earlier = await this.findEarlier(row.boardId, issueKey, mappingId, body, ctx);
+      if (earlier !== null) return { id: earlier, earlier: true };
     }
 
-    await this.logs.save({
-      direction: SyncDirection.TO_JIRA,
-      status: outcome.status,
-      payload,
-      errorMessage: outcome.errorMessage,
-      mappingId,
+    try {
+      const created = await this.gateway.addComment({
+        boardId: row.boardId,
+        issueIdOrKey: issueKey,
+        body,
+        timeBudgetMs: this.budget(ctx),
+      });
+      return { id: created.id, earlier: false };
+    } catch (error) {
+      // The POST was sent and aborted: Jira may have stored it; the retry looks before posting.
+      if (error instanceof JiraTimeoutError) {
+        throw new SyncFailure('deadline exceeded', error.message, { outcome: 'unknown' });
+      }
+      throw error;
+    }
+  }
+
+  private hadAttempt(outboxId: string, mappingId: string): Promise<boolean> {
+    return this.logs
+      .createQueryBuilder('l')
+      .where('l.mappingId = :mappingId', { mappingId })
+      .andWhere(`l.payload ->> 'outboxId' = :outboxId`, { outboxId })
+      .getExists();
+  }
+
+  /**
+   * The newest Jira comment with the same text that no other BoardSync comment already owns
+   * (`jiraCommentId` in a success log of this mapping), or null.
+   */
+  private async findEarlier(
+    boardId: string,
+    issueKey: string,
+    mappingId: string,
+    body: JiraCommentBody,
+    ctx: OutboxAttemptContext,
+  ): Promise<string | null> {
+    const page = await this.gateway.getComments({
+      boardId,
+      issueIdOrKey: issueKey,
+      orderBy: '-created',
+      maxResults: DEDUP_WINDOW,
+      timeBudgetMs: this.budget(ctx),
     });
+    const text = adfToPlainText(body);
+    const same = page.comments.filter((c) => adfToPlainText(c.body) === text).map((c) => c.id);
+    if (same.length === 0) return null;
+
+    const owned = await this.logs
+      .createQueryBuilder('l')
+      .select(`l.payload ->> 'jiraCommentId'`, 'id')
+      .where('l.mappingId = :mappingId', { mappingId })
+      .andWhere('l.status = :status', { status: SyncStatus.SUCCESS })
+      .andWhere(`l.payload ->> 'jiraCommentId' IN (:...ids)`, { ids: same })
+      .getRawMany<{ id: string }>();
+    const taken = new Set(owned.map((o) => o.id));
+    return same.find((id) => !taken.has(id)) ?? null;
+  }
+
+  private logAttempt(
+    status: SyncStatus,
+    payload: Record<string, unknown>,
+    boardId: string,
+    errorMessage: string | null,
+  ): void {
+    const target = String(payload['issueKey']);
+    const latencyMs = Number(payload['latencyMs']);
+    if (status === SyncStatus.FAILED) {
+      const what = payload['outcome'] === 'unknown' ? 'outcome unknown' : 'failed';
+      this.logger.error(
+        `Jira comment sync ${what} for ${target} on board ${boardId}: ${String(payload['reason'])}`,
+        errorMessage ?? undefined,
+      );
+    } else if (latencyMs > SLOW_ATTEMPT_MS) {
+      this.logger.warn(`Jira comment sync for ${target} on board ${boardId} took ${latencyMs}ms`);
+    } else {
+      this.logger.log(
+        `Jira comment sync for ${target} on board ${boardId} completed in ${latencyMs}ms`,
+      );
+    }
   }
 
   private async resolveAuthor(authorId: string, commentId: string): Promise<string> {
@@ -189,50 +277,54 @@ export class JiraCommentSyncService {
     }
   }
 
-  private callBudget(deadline: number): number {
-    const remaining = Math.min(deadline - Date.now(), SYNC_BUDGET_MS);
+  private budget(ctx: OutboxAttemptContext): number {
+    const remaining = Math.min(ctx.deadline - Date.now(), ctx.timeBudgetMs);
     if (remaining < MIN_CALL_BUDGET_MS) {
-      throw new SyncFailure(
-        'deadline exceeded',
-        'The five-second synchronization budget is exhausted',
-      );
+      throw new SyncFailure('deadline exceeded', 'The attempt time budget is exhausted');
     }
     return remaining;
   }
 
-  private startedAt(occurredAt: string): number {
-    const parsed = Date.parse(occurredAt);
-    return Number.isNaN(parsed) ? Date.now() : parsed;
-  }
+  private failureFrom(error: unknown): Failure {
+    const message = this.message(error);
+    const fail = (
+      reason: FailureReason,
+      errorCode: string,
+      retryable: boolean,
+      extra: Record<string, unknown> = {},
+    ): Failure => ({
+      reason,
+      result: { status: 'FAILED', retryable, errorCode, error: message },
+      extra,
+    });
 
-  private failureFrom(error: unknown): {
-    reason: FailureReason;
-    message: string;
-    extra: Record<string, unknown>;
-  } {
     if (error instanceof SyncFailure) {
-      return { reason: error.reason, message: error.message, extra: error.extra };
+      return error.reason === 'invalid issue key'
+        ? fail(error.reason, 'invalid_issue_key', false)
+        : fail(error.reason, 'deadline_exceeded', true, error.extra);
     }
-    if (error instanceof JiraClientError && error.status === 404) {
-      return { reason: 'issue not found', message: error.message, extra: {} };
+    if (error instanceof JiraRateLimitedError) {
+      const result = rateLimited(error) as Failure['result'];
+      return { reason: 'jira error', result, extra: {} };
     }
-    if (
-      error instanceof JiraClientError &&
-      error.status === 403 &&
-      error.providerError === 'missing_scope'
-    ) {
-      return { reason: 'missing scope', message: error.message, extra: {} };
+    if (error instanceof JiraClientError) {
+      if (error.status === 404) return fail('issue not found', 'jira_not_found', false);
+      if (error.status === 403 && error.providerError === 'missing_scope') {
+        return fail('missing scope', 'jira_forbidden', false);
+      }
+      const codes: Record<number, string> = { 401: 'jira_unauthorized', 403: 'jira_forbidden' };
+      return fail('jira error', codes[error.status] ?? 'jira_rejected', false);
     }
     if (error instanceof JiraUnauthorizedError) {
-      return { reason: 'not connected', message: error.message, extra: {} };
+      return fail('not connected', 'not_connected', true);
     }
     if (error instanceof JiraTimeBudgetExceededError || error instanceof JiraTimeoutError) {
-      return { reason: 'deadline exceeded', message: error.message, extra: {} };
+      return fail('deadline exceeded', 'deadline_exceeded', true);
     }
     if (error instanceof JiraGatewayError) {
-      return { reason: 'jira error', message: error.message, extra: {} };
+      return fail('jira error', 'jira_error', true);
     }
-    return { reason: 'sync failed', message: this.message(error), extra: {} };
+    return fail('sync failed', 'sync_failed', true);
   }
 
   private message(error: unknown): string {

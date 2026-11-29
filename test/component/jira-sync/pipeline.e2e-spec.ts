@@ -6,7 +6,6 @@ import { AppModule } from '@/app.module';
 import { configureApp } from '@/app.setup';
 import { OutboxWorker } from '@common/outbox/outbox.worker';
 import { SyncOutboxEntity } from '@common/outbox/infrastructure/persistence/sync-outbox.entity';
-import { JiraCommentSyncService } from '@/modules/jira-sync/application/jira-comment-sync.service';
 import { JiraConnectionEntity } from '@/modules/jira-sync/infrastructure/persistence/jira-connection.entity';
 import {
   SyncLogEntity,
@@ -196,6 +195,8 @@ describe('jira-sync pipeline (component, real gateway + stub)', () => {
     const { card } = await linkedCard(b.id, b.columns[0].id);
 
     await addComment(admin, card.id, 'Hello from BoardSync');
+    expect((await getOutboxRows(b.id)).map((r) => r.operation)).toEqual(['ADD_COMMENT']);
+    await worker.drain();
     await waitForCall(stub, (c) => c.path.includes('/comment') && c.method === 'POST', 5000);
     await waitFor(async () => {
       const logs = await getSyncLogs(card.id);
@@ -210,27 +211,14 @@ describe('jira-sync pipeline (component, real gateway + stub)', () => {
     expect(successLog?.payload).toHaveProperty('jiraCommentId');
   });
 
-  it('comment on an unlinked card -> no stub call, checked after the deferred mirror finished', async () => {
+  it('comment on an unlinked card -> no outbox row and no stub call', async () => {
     const b = await createBoard(app, admin, 'Unlinked board');
     const card = await createCard(app, admin, b.columns[0].id, 'Unlinked card');
 
-    // The mirror runs detached from the request; await the very promise the listener started.
-    const service = app.get(JiraCommentSyncService);
-    const original = service.syncComment.bind(service);
-    const started: Array<Promise<unknown>> = [];
-    const spy = jest.spyOn(service, 'syncComment').mockImplementation((event) => {
-      const run = original(event);
-      started.push(run);
-      return run;
-    });
-    try {
-      await addComment(admin, card.id, 'No Jira link');
-      await waitFor(() => started.length === 1, 2000);
-      await Promise.all(started);
-    } finally {
-      spy.mockRestore();
-    }
+    await addComment(admin, card.id, 'No Jira link');
+    await worker.drain();
 
+    expect(await getOutboxRows(b.id)).toHaveLength(0);
     expect(await getSyncLogs(card.id)).toHaveLength(0);
     expect(stub.findCalls()).toHaveLength(0);
   });

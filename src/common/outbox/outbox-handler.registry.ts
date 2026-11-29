@@ -3,7 +3,7 @@ import { OutboxHandler } from './outbox-handler';
 
 /**
  * Maps `sync_outbox.operation` to the handler that performs it. The registry starts empty;
- * a module registers its handlers from `onModuleInit` (T-35 registers `TRANSITION_ISSUE`), so an
+ * a module registers its handlers from `onModuleInit` (`TRANSITION_ISSUE`, `ADD_COMMENT`), so an
  * unknown operation is a permanent `handler_missing` dead letter instead of a crash.
  */
 @Injectable()

@@ -17,7 +17,11 @@ import {
 } from '../../../common/outbox/outbox-handler';
 import { OutboxHandlerRegistry } from '../../../common/outbox/outbox-handler.registry';
 import { BOARDS_FACADE, BoardsFacade } from '../../boards';
-import { JiraClientError, JiraTimeoutError } from '../domain/jira-gateway.errors';
+import {
+  JiraClientError,
+  JiraRateLimitedError,
+  JiraTimeoutError,
+} from '../domain/jira-gateway.errors';
 import { JiraIssueMappingEntity } from '../infrastructure/persistence/jira-issue-mapping.entity';
 import {
   SyncDirection,
@@ -38,6 +42,17 @@ interface TransitionPayload {
   targetColumnId: string;
   /** ISO time of the user's move (the outbox row is written in the move's transaction). */
   occurredAt?: string;
+}
+
+/** The gateway gave up on a 429: retry after Jira's `Retry-After` (the worker clamps it). */
+export function rateLimited(error: JiraRateLimitedError): OutboxHandlerResult {
+  return {
+    status: 'FAILED',
+    retryable: true,
+    errorCode: 'rate_limited',
+    error: error.message,
+    ...(error.retryAfterSeconds === null ? {} : { delayMs: error.retryAfterSeconds * 1000 }),
+  };
 }
 
 /** A failure that must not be retried. */
@@ -305,6 +320,9 @@ export class JiraStatusSyncOutboxHandler implements OutboxHandler, OnModuleInit 
     }
     if (error instanceof TransientFailure) {
       return { status: 'FAILED', retryable: true, errorCode: error.code, error: message };
+    }
+    if (error instanceof JiraRateLimitedError) {
+      return rateLimited(error);
     }
     if (error instanceof JiraClientError) {
       const permanent: Record<number, string> = {
