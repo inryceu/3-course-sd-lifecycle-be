@@ -1,75 +1,128 @@
 @startuml 04-state-diagram
+' UML 2.5 state machine of a card (CardEntity) with respect to its Jira link and outbound sync.
+' The column (columnId) is an attribute, not a state: a board has any number of columns
+' (>= MIN_COLUMNS = 3, DEFAULT_COLUMNS = To Do / In Progress / Done) and CardEntity.moveTo
+' accepts any column of the same board, so a column machine would be a complete graph.
+' What the code does differ by: whether the card has a Jira issue (jiraIssueKey) and where the
+' card's head-of-line row in sync_outbox is (CLAIM_SQL in src/common/outbox/outbox.service.ts):
+'   no PENDING/IN_PROGRESS/DEAD row -> InSync; PENDING -> Queued; IN_PROGRESS -> Sending;
+'   DEAD at the head (blocks the card's later rows) -> DeadLetter.
+' Facts: src/modules/boards/application/cards.service.ts (create, move, remove, upsertFromExternal,
+'   moveFromExternal), comments.service.ts (create), src/common/outbox/outbox.service.ts,
+'   outbox.worker.ts, src/modules/jira-sync/application/jira-webhook.service.ts,
+'   jira-sync-conflicts.service.ts, jira-sync-conflict.detector.ts, jira-data-cleanup.service.ts,
+'   jira-outbox-dead-letter.listener.ts.
 !theme plain
-title BoardSync — State: життєвий цикл картки (синхронізовано зі статусом Jira-issue)
+title BoardSync — Діаграма станів: картка щодо зв'язку з Jira та вихідної синхронізації
 
 skinparam backgroundColor #FFFFFF
 skinparam shadowing false
-skinparam roundCorner 10
-skinparam ArrowColor #555555
+skinparam defaultFontName "DejaVu Sans"
+skinparam roundCorner 12
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 11
+skinparam nodesep 70
+skinparam ranksep 70
 skinparam state {
   BackgroundColor #E8F4FD
   BorderColor #3498DB
+  FontSize 13
   FontStyle bold
+  AttributeFontSize 11
+}
+skinparam state<<jira>> {
+  BackgroundColor #FFF4E0
+  BorderColor #F39C12
+}
+skinparam state<<outbox>> {
+  BackgroundColor #F5F6F7
+  BorderColor #7F8C8D
 }
 skinparam note {
   BackgroundColor #FFFDE7
-  BorderColor #F1C40F
+  BorderColor #C9A800
+  FontSize 10
+}
+skinparam legend {
+  BackgroundColor #FFFFFF
+  BorderColor #999999
+  FontSize 11
 }
 
-[*] --> ToDo : створення картки (FR-04)\nабо імпорт issue (FR-05)
+state create <<choice>>
+[*] --> create : / INSERT cards
 
-state ToDo {
-  ToDo : entry / зберегти card.createdAt
-  ToDo : columnType = TODO
+state "Unlinked\n(jiraIssueKey = null)" as Unlinked
+Unlinked : move / moveTo(column, position); publish card.moved
+Unlinked : comment / INSERT comments; publish card.commented
+Unlinked : update, assign / publish card.updated
+
+create --> Unlinked : [CardsService.create\n(POST /api/v1/columns/:columnId/cards)]
+create --> Linked : [CardsService.upsertFromExternal → 'created'\n(import: колонка = columnsByStatus(issue.status))]
+
+state "Linked\n(jiraIssueKey ≠ null)" as Linked <<jira>> {
+  state "InSync\n(у sync_outbox немає рядків картки\nPENDING / IN_PROGRESS / DEAD)" as InSync <<jira>>
+
+  state "SyncPending" as SyncPending <<outbox>> {
+    state "Queued\n(status = 'PENDING')" as Queued <<outbox>>
+    state "Sending\n(status = 'IN_PROGRESS')" as Sending <<outbox>>
+    [*] --> Queued
+    Queued --> Sending : claim [available_at ≤ now ∧ рядок — голова черги картки]\n/ OutboxWorker → handler.handle(row)
+    Sending --> Queued : failed [retryable ∧ attempts < maxAttempts ∧ вік < maxAgeMs]\n/ OutboxService.fail: available_at = now + backoffDelayMs
+  }
+  SyncPending : move [інша колонка ∧ board.jiraProjectKey] / enqueue(TRANSITION_ISSUE):\n    злиття з PENDING-рядком картки
+  SyncPending : comment [board.jiraProjectKey] / enqueue(ADD_COMMENT)
+  SyncPending : resolve(boardsync) / moveCardFromExternal; enqueue(TRANSITION_ISSUE)
+
+  state "DeadLetter\n(голова черги: status = 'DEAD')" as DeadLetter <<outbox>>
+  DeadLetter : move, comment, resolve(boardsync)\n    / enqueue: новий рядок чекає за DEAD-рядком
+
+  state sent <<choice>>
+
+  [*] --> InSync
+  InSync --> Queued : move [інша колонка ∧ board.jiraProjectKey]\n/ moveTo; enqueue(TRANSITION_ISSUE); publish card.moved
+  InSync --> Queued : comment [board.jiraProjectKey]\n/ INSERT comments; enqueue(ADD_COMMENT); publish card.commented
+  InSync --> Queued : resolve(boardsync) [конфлікт не вирішено]\n/ moveCardFromExternal(boardColumnId);\nenqueue(TRANSITION_ISSUE, resolvesConflictId)
+  Sending --> sent : handled [status = 'SENT']\n/ OutboxService.complete
+  sent --> Queued : [є інший PENDING-рядок картки]
+  sent --> InSync : [else]
+  Sending --> DeadLetter : failed [¬retryable ∨ ліміт вичерпано]\n/ status = 'DEAD';\nnotifyBoardAdmins('jira.sync.failed')
+  DeadLetter --> Queued : requeue\n/ OutboxService.requeue: DEAD → PENDING, attempts = 0
 }
 
-state InProgress {
-  InProgress : entry / надіслати оновлення в Jira (FR-06)
-  InProgress : columnType = IN_PROGRESS
-}
+Linked : webhook [статус → інша колонка ∧ подія не застаріла]\n    / moveCardFromExternal; publish card.moved (origin 'jira');\n      якщо noteJiraChange виявив BoardSync-переміщення в межах 5 с —\n      record(): INSERT sync_conflict_log; notifyBoardAdmins('jira.conflict')
+Linked : resolve(jira) / moveCardFromExternal(колонка поточного статусу Jira)
+Linked : import / upsertFromExternal → publish card.moved | card.updated
+Linked : update, assign / publish card.updated
 
-state Review {
-  Review : columnType = REVIEW
-}
+Unlinked --> [*] : delete / publish card.deleted
+Linked --> [*] : delete / publish card.deleted →\nJiraDataCleanupService.onCardDeleted
 
-state Done {
-  Done : entry / зафіксувати card.completedAt
-  Done : columnType = DONE
-}
-
-state ConflictDetected <<choice>>
-
-ToDo --> InProgress : користувач перемістив картку /\nissue-transition з Jira
-InProgress --> Review : картка готова до рев'ю
-Review --> InProgress : повернено на доопрацювання
-Review --> Done : затверджено
-InProgress --> Done : пряме завершення\n(швидкий шлях)
-Done --> InProgress : повторне відкриття\n(reopened issue)
-
-ToDo -[#E74C3C,dashed]-> ConflictDetected : одночасна зміна\nв BoardSync і Jira (FR-13)
-InProgress -[#E74C3C,dashed]-> ConflictDetected : одночасна зміна\nв BoardSync і Jira (FR-13)
-Review -[#E74C3C,dashed]-> ConflictDetected
-ConflictDetected --> [H] : Jira "джерело правди"\n(за замовчуванням)
-ConflictDetected --> InProgress : адміністратор\nобрав BoardSync-версію
-
-state "Історія (Deep History)" as H <<history>>
-
-Done --> [*] : архівація картки
-
-note right of ConflictDetected
-  **FR-13**: якщо статус змінено одночасно
-  в обох системах (вікно < 5 с), система
-  логує конфлікт і чекає на:
-  1) авторозв'язання (Jira перемагає) — типово,
-  2) ручне рішення адміністратора.
+note left of Unlinked
+  <b>Колонка — атрибут, а не стан.</b>
+  Колонок ≥ MIN_COLUMNS = 3 (типово To Do /
+  In Progress / Done; кілька колонок можуть мати
+  однаковий ColumnType). CardEntity.moveTo
+  дозволяє будь-яку колонку тієї самої дошки
+  (перевіряє лише boardId і position ≥ 0).
 end note
 
-note left of ToDo
-  Кожен перехід стану ініціюється
-  **або** користувачем у BoardSync UI
-  (Sequence A), **або** вебхуком з Jira
-  (Sequence B) — див. sequence-діаграму
-  синхронізації.
-end note
+legend bottom left
+  |= Подія |= Маршрут / метод у коді |
+  | move | PATCH /api/v1/cards/:cardId/move { columnId, position } → CardsService.move |
+  | comment | POST /api/v1/cards/:cardId/comments → CommentsService.create |
+  | update, assign | PATCH /api/v1/cards/:cardId, PUT /api/v1/cards/:cardId/assignee |
+  | delete | DELETE /api/v1/cards/:cardId → CardsService.remove |
+  | import | POST /api/v1/jira/import → JiraImportService.import → upsertCardFromExternal |
+  | webhook | POST /api/v1/jira/webhook → JiraWebhookService.receive → moveCardFromExternal |
+  | resolve(r) | POST /api/v1/jira/conflicts/:conflictId/resolve { resolution: r }, r ∈ { jira, boardsync } |
+  | requeue | POST /api/v1/jira/sync/outbox/:outboxId/requeue, POST /api/v1/jira/sync/outbox/requeue-dead |
+  | claim / handled / failed | OutboxService.claim → OutboxHandlerResult 'SENT' / 'FAILED' (OutboxWorker) |
+  | enqueue(op) | OutboxService.enqueue(manager, { operation: op }) — у транзакції зміни картки |
+  <b>Результат 'SENT'</b> (JiraStatusSyncOutboxHandler): transitioned — POST /issue/{key}/transitions; no-op — статус Jira уже відповідає колонці;
+  conflict — Jira змінила статус у межах CONFLICT_WINDOW_MS = 5 с: jiraWins() повертає картку в колонку Jira і викликає record().
+  <b>Конфлікт — не стан картки</b>, а рядок sync_conflict_log (resolution 'jira', resolvedAt = null): картка вже стоїть у колонці статусу Jira
+  («Jira перемагає»). Зв'язок із Jira не знімається: jiraIssueKey після імпорту більше не змінюється.
+endlegend
 
 @enduml

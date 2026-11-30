@@ -1,77 +1,172 @@
 @startuml 05-sequence-oauth
+' UML 2.5 sequence diagram: connecting a board to Jira with OAuth 2.0 (3LO) + PKCE (FR-02).
+' Facts behind every message:
+'   backend  src/modules/jira-sync/presentation/jira-oauth.controller.ts (GET /jira/oauth/start, /callback)
+'            src/modules/jira-sync/application/jira-oauth.service.ts (start, callback, requireAdmin, STATE_TTL_MS)
+'            src/modules/jira-sync/application/pkce.ts (generateState, generateCodeVerifier, codeChallenge)
+'            src/modules/jira-sync/infrastructure/aes-gcm-token-cipher.ts (TOKEN_CIPHER, aes-256-gcm)
+'            src/modules/jira-sync/infrastructure/atlassian-oauth.http-client.ts (ATLASSIAN_OAUTH)
+'            src/modules/jira-sync/application/jira-webhook-lifecycle.service.ts (registerForBoard)
+'            src/modules/auth/presentation/guards/jwt-auth.guard.ts (APP_GUARD)
+'   frontend src/features/jira-sync/JiraSyncPage.tsx, JiraCallbackPage.tsx, src/api/endpoints.ts (jiraApi)
+' Arrows: -> synchronous request/call, --> return / HTTP response or redirect.
 !theme plain
-title BoardSync — Sequence: підключення Jira через OAuth 2.0 (3LO) (FR-02)
+title BoardSync — Діаграма послідовностей: підключення дошки до Jira через OAuth 2.0 (3LO) з PKCE (FR-02)
 
 skinparam backgroundColor #FFFFFF
 skinparam shadowing false
-skinparam sequenceMessageAlign center
-skinparam ArrowColor #555555
+skinparam defaultFontName "DejaVu Sans"
+skinparam sequenceMessageAlign left
+skinparam responseMessageBelowArrow true
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 11
+skinparam ParticipantFontSize 12
+skinparam BoxFontSize 12
+skinparam maxMessageSize 320
+skinparam sequence {
+  LifeLineBorderColor #7F8C8D
+  LifeLineBackgroundColor #FFFFFF
+  ParticipantBorderColor #555555
+  BoxBorderColor #BBBBBB
+  GroupBorderColor #888888
+  GroupHeaderFontSize 11
+  DividerBackgroundColor #ECEFF1
+  DividerFontSize 13
+}
 skinparam note {
   BackgroundColor #FFFDE7
-  BorderColor #F1C40F
+  BorderColor #C9A800
+  FontSize 10
 }
 
-actor "Адміністратор" as Admin
-boundary "Frontend\n(React)" as FE
+actor "Admin дошки" as A
+participant "Frontend (React SPA)\nJiraSyncPage /\nJiraCallbackPage" as FE
 
-box "Backend" #F8F9FA
-  control "AuthModule\n[Денис]" as Auth <<auth>>
-  control "JiraSyncModule\n[Едвард]" as Jira <<jira>>
+box "auth — Денис" #FDE8E8
+  participant "JwtAuthGuard\n«APP_GUARD»" as G
 end box
 
-database "PostgreSQL\n(токени — encrypted)" as DB
-participant "Jira Authorization\nServer (Atlassian)" as JAuth
+box "jira-sync — Едвард" #FFF4E0
+  participant "JiraOAuthService" as S
+  participant "AesGcmTokenCipher\n«TOKEN_CIPHER»" as C
+  participant "AtlassianOAuthHttpClient\n«ATLASSIAN_OAUTH»" as AO
+  participant "JiraWebhook\nLifecycleService" as WL
+  participant "JiraGatewayHttpClient\n«JIRA_GATEWAY»" as GW
+end box
+
+box "boards — Павло" #E8F4FD
+  participant "BoardsFacadeService\n«BOARDS_FACADE»" as BF
+end box
+
+database "PostgreSQL" as DB
+participant "Atlassian OAuth 2.0\nauth.atlassian.com" as AUTH
+participant "Atlassian API\napi.atlassian.com" as API
 
 autonumber "<b>[0]"
 
-Admin -> FE : натискає\n"Підключити Jira"
-activate FE
-FE -> Auth : GET /auth/session\n(перевірка ролі ADMIN)
-activate Auth
-Auth --> FE : 200 OK, role=ADMIN
-deactivate Auth
+== 1. Старт: backend створює state і PKCE, повертає authorizeUrl ==
 
-FE -> Jira : GET /jira/oauth/start
-activate Jira
-Jira -> Jira : згенерувати\nstate (anti-CSRF) +\nPKCE code_verifier
-Jira -> DB : зберегти state, code_verifier\n(TTL 10 хв)
-Jira --> FE : 302 redirect URL\n(authorize.atlassian.com/...)
-deactivate Jira
-
-FE -> JAuth : redirect: GET /authorize\n?client_id&scope&state&code_challenge
-activate JAuth
-JAuth --> Admin : сторінка узгодження\nдоступу (consent screen)
-Admin -> JAuth : "Дозволити доступ"
-
-alt адміністратор підтвердив доступ
-  JAuth --> FE : redirect: GET /jira/oauth/callback\n?code=...&state=...
-  deactivate JAuth
-  FE -> Jira : GET /jira/oauth/callback\n?code&state
-  activate Jira
-  Jira -> DB : перевірити збережений state
-  alt state валідний
-    Jira -> JAuth : POST /oauth/token\n{ code, code_verifier, client_secret }
-    activate JAuth
-    JAuth --> Jira : { access_token, refresh_token,\nexpires_in }
-    deactivate JAuth
-    Jira -> Jira : зашифрувати токени\n(AES-256)
-    Jira -> DB : UPSERT jira_connection\n(encrypted tokens, workspace_id)
-    note right of DB
-      **NFR (Безпека)**: OAuth-токени
-      зберігаються зашифровано; передача —
-      лише HTTPS/TLS 1.2+.
-    end note
-    Jira --> FE : 200 { connected: true,\nprojectKey }
-    FE --> Admin : "Jira підключено ✓"
-  else state невалідний / протух\n(можлива CSRF-атака)
-    Jira --> FE : 400 Bad Request
-    FE --> Admin : помилка,\nповторити підключення
+A -> FE ++ : «Connect Jira» на JiraSyncPage\n(кнопку показано, якщо board.myRole = 'ADMIN')
+FE -> G ++ : GET /api/v1/jira/oauth/start?boardId={boardId}\nAuthorization: Bearer <JWT>  (jiraApi.startOAuth)
+alt JWT відсутній / невалідний / протермінований
+  G --> FE : 401 Unauthorized
+else JWT валідний (JwtStrategy)
+  G -> S ++ : start(userId, boardId)  (JiraOAuthController.start)
+  S -> BF ++ : getMemberRole(boardId, userId)
+  BF -> DB : SELECT board_memberships
+  BF --> S -- : BoardRole | null
+  alt role = null
+    S --> FE : 404 Board not found
+  else role ≠ ADMIN
+    S --> FE : 403 Only a board admin can manage the Jira connection
+  else role = ADMIN
+    S -> DB : DELETE FROM jira_oauth_states WHERE expiresAt < now
+    S -> S : generateState(); generateCodeVerifier()
+    S -> C ++ : encrypt(verifier)
+    C --> S -- : codeVerifierEnc
+    S -> DB : INSERT jira_oauth_states { state, codeVerifierEnc, userId, boardId,\nexpiresAt = now + STATE_TTL_MS (10 хв) }
+    S -> S : authorizeUrl = https://auth.atlassian.com/authorize\n?audience=api.atlassian.com &client_id &scope &redirect_uri\n&state &response_type=code &prompt=consent\n&code_challenge=codeChallenge(verifier) &code_challenge_method=S256
+    S --> FE -- : 200 { authorizeUrl }
   end
-  deactivate Jira
-else адміністратор відхилив доступ
-  JAuth --> FE : redirect: ?error=access_denied
-  FE --> Admin : "Доступ не надано"
+  deactivate G
 end
+FE -> FE : sessionStorage.setItem(JIRA_BOARD_KEY, boardId);\nwindow.location.assign(authorizeUrl)
 deactivate FE
+
+== 2. Згода користувача на сайті Atlassian ==
+
+FE -> AUTH ++ : GET /authorize?…&state&code_challenge (перехід браузера)
+AUTH --> A : сторінка згоди (consent screen)
+A -> AUTH : Accept / Cancel
+alt доступ надано
+  AUTH --> FE -- : 302 → redirect_uri: SPA /jira/callback?code={code}&state={state}
+else доступ відхилено
+  AUTH --> FE : 302 → redirect_uri: SPA /jira/callback?error=access_denied&state={state}
+end
+
+== 3. Callback: обмін коду на токени, збереження підключення ==
+
+activate FE
+FE -> G ++ : GET /api/v1/jira/oauth/callback?code&state[&error]\nAuthorization: Bearer <JWT>  (jiraApi.completeOAuth з JiraCallbackPage)
+G -> S ++ : callback(userId, { code, state, error })  (JiraOAuthController.callback)
+S -> DB : SELECT jira_oauth_states WHERE state = :state
+S -> DB : DELETE jira_oauth_states WHERE id  (state одноразовий: використано до будь-яких перевірок)
+alt запису немає ∨ record.userId ≠ userId ∨ affected ≠ 1 ∨ expiresAt ≤ now
+  S --> FE : 400 Invalid or expired state
+else є error (наприклад access_denied)
+  S --> FE : 400 Jira access was not granted (access_denied)
+else немає code
+  S --> FE : 400 Missing authorization code
+else state валідний, code є
+  S -> BF ++ : getMemberRole(record.boardId, userId)  (requireAdmin, повторно)
+  BF --> S -- : ADMIN
+  S -> C ++ : decrypt(codeVerifierEnc)
+  C --> S -- : codeVerifier
+  S -> AO ++ : exchangeCode({ code, codeVerifier })
+  AO -> AUTH ++ : POST /oauth/token { grant_type: authorization_code, client_id,\nclient_secret, code, redirect_uri, code_verifier }
+  alt Atlassian відповів 2xx
+    AUTH --> AO -- : 200 { access_token, refresh_token, expires_in, scope }
+    AO --> S -- : AtlassianTokens
+    S -> AO ++ : listAccessibleResources(accessToken)
+    AO -> API ++ : GET /oauth/token/accessible-resources
+    API --> AO -- : 200 [ { id: cloudId, url: siteUrl, scopes } ]
+    AO --> S -- : resources
+    S -> S : site = ресурс зі scope 'read:jira-work' ?? resources[0]\n(немає жодного → 400)
+    S -> C ++ : encrypt(accessToken), encrypt(refreshToken)  (AES-256-GCM)
+    C --> S -- : accessTokenEnc, refreshTokenEnc
+    S -> DB : UPSERT jira_connections ON (boardId): cloudId, siteUrl, accessTokenEnc,\nrefreshTokenEnc, expiresAt, scopes, connectedById, connectedAt
+    S -> WL ++ : registerForBoard(boardId)
+    WL -> BF ++ : getBoardSummary(boardId)
+    BF --> WL -- : { jiraProjectKey, columns }
+    opt jira.webhookUrl задано ∧ board.jiraProjectKey ≠ null ∧ вебхук ще не зареєстровано
+      WL -> GW ++ : registerWebhook({ boardId, url, webhooks: [{ events, jqlFilter }] })
+      GW -> API ++ : POST /ex/jira/{cloudId}/rest/api/3/webhook
+      API --> GW -- : 200 { webhookRegistrationResult }
+      GW --> WL -- :
+      WL -> DB : UPSERT jira_webhooks ON (boardId)
+    end
+    WL --> S -- : true | false (помилка лише логується)
+    S --> FE : 200 { connected: true, cloudId, siteUrl }
+    FE --> A : «Connected to {siteUrl}»
+  else 4xx від Atlassian (AtlassianRejectedError)
+    AUTH --> AO : 400 { error }
+    AO --> S : AtlassianRejectedError
+    S --> FE : 400 Jira authorization failed
+  else 5xx / мережа / таймаут (AtlassianUnavailableError)
+    AO --> S : AtlassianUnavailableError
+    S --> FE : 502 Jira is currently unreachable
+  end
+end
+deactivate S
+deactivate G
+FE -> FE : sessionStorage.removeItem(JIRA_BOARD_KEY)
+deactivate FE
+
+note over S, BF
+  Роль перевіряє не модуль auth, а jira-sync: Admin саме цієї дошки через BOARDS_FACADE.getMemberRole
+  (у start і повторно в callback). Модуль auth лише автентифікує запит глобальним JwtAuthGuard.
+  Під час першого підключення jiraProjectKey ще не задано, тому вебхук реєструється пізніше —
+  у POST /api/v1/jira/import (setJiraProjectKey → registerForBoard).
+end note
 
 @enduml
