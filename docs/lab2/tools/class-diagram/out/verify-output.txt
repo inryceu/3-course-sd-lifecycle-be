@@ -1,0 +1,52 @@
+BoardSync class-diagram verification
+  code    : /home/claude/inryceu/3-course-sd-lifecycle-be (TypeScript 5.9.3, strictNullChecks=false)
+  diagram : /home/claude/inryceu/3-course-sd-lifecycle-be/docs/declarative/02-class.puml
+  sources : 10 files
+  compiler diagnostics in sources: 0
+  extractor warnings: none
+  compared statements (code side): 119 = classifier:13, package:13, attr:52, inherit:8, op:6, literal:11, link:16
+  parsed statements (diagram side): 119
+
+Per-classifier check:
+  OK   BaseEntity               attrs=3 ops=0 literals=0
+  OK   UserEntity               attrs=3 ops=0 literals=0
+  OK   BoardMembershipEntity    attrs=5 ops=2 literals=0
+  OK   BoardEntity              attrs=6 ops=0 literals=0
+  OK   CardEntity               attrs=12 ops=1 literals=0
+  OK   BoardColumnEntity        attrs=6 ops=0 literals=0
+  OK   CommentEntity            attrs=5 ops=1 literals=0
+  OK   LabelEntity              attrs=5 ops=0 literals=0
+  OK   NotificationEntity       attrs=5 ops=0 literals=0
+  OK   BoardRole                attrs=0 ops=0 literals=3
+  OK   ColumnType               attrs=0 ops=0 literals=4
+  OK   NotificationType         attrs=0 ops=0 literals=4
+  OK   board-role               attrs=2 ops=2 literals=0
+
+Relationships:
+  OK   inherit BaseEntity <|-- UserEntity
+  OK   inherit BaseEntity <|-- BoardMembershipEntity
+  OK   inherit BaseEntity <|-- BoardEntity
+  OK   inherit BaseEntity <|-- CardEntity
+  OK   inherit BaseEntity <|-- BoardColumnEntity
+  OK   inherit BaseEntity <|-- CommentEntity
+  OK   inherit BaseEntity <|-- LabelEntity
+  OK   inherit BaseEntity <|-- NotificationEntity
+  OK   composition BoardEntity[+board 1] -- BoardMembershipEntity[+memberships 0..*]
+  OK   composition BoardColumnEntity[+column 1] -- CardEntity[+cards 0..*]
+  OK   association CardEntity[+cards 0..*] -- LabelEntity[+labels 0..*] : <<@JoinTable>> card_labels
+  OK   composition BoardEntity[+board 1] -- BoardColumnEntity[+columns 0..*]
+  OK   composition CardEntity[+card 1] -- CommentEntity[+comments 0..*]
+  OK   composition BoardEntity[+board 1] -- LabelEntity[+labels 0..*]
+  OK   link BoardMembershipEntity ..> UserEntity : <<id-ref>> +userId 1
+  OK   link CardEntity ..> BoardEntity : <<id-ref>> +boardId 1
+  OK   link CardEntity ..> UserEntity : <<id-ref>> +assigneeId 0..1
+  OK   link CommentEntity ..> UserEntity : <<id-ref>> +authorId 1
+  OK   link NotificationEntity ..> UserEntity : <<id-ref>> +recipientId 1
+  OK   link NotificationEntity ..> BoardEntity : <<id-ref>> +boardId 1
+  OK   link BoardMembershipEntity ..> BoardRole : <<use>> role
+  OK   link BoardColumnEntity ..> ColumnType : <<use>> type
+  OK   link NotificationEntity ..> NotificationType : <<use>> type
+  OK   link BoardMembershipEntity ..> board-role : <<call>> roleCanEdit, roleCanManage
+
+TOTAL DIFFERENCES: 0
+RESULT: PASS — diagram matches the code exactly (zero differences).

@@ -1,131 +1,210 @@
 @startuml 01-component-diagram
+' UML 2.5 component diagram. Only components, interfaces, ports and connectors:
+'   provided interface   = ball (lollipop):  Provider - Iface
+'   required interface   = socket:           Consumer -( Iface
+'   assembly connector   = a socket meeting a ball of the same interface
+'   delegation connector = arrow between a boundary port and the inner part that realises it
+'                          (portin/portout only choose the drawn side; UML ports have no direction)
+' No actors, use cases, nodes or artifacts: deployment (Docker, containers) is not shown here.
+' Facts behind every element: src/app.module.ts, src/modules/*/index.ts, *.module.ts,
+' @Inject(<TOKEN>) and @OnEvent(...) sites, docs/api/ws-events.md, nginx/.
 !theme plain
-title BoardSync — Діаграма компонентів (модульний моноліт)
+title BoardSync — Діаграма компонентів
 
+skinparam componentStyle uml2
 skinparam backgroundColor #FFFFFF
 skinparam shadowing false
-skinparam roundCorner 12
-skinparam componentStyle uml2
 skinparam defaultTextAlignment center
-skinparam nodesep 22
-skinparam ranksep 50
+skinparam noteTextAlignment left
+skinparam roundCorner 8
+skinparam nodesep 38
+skinparam ranksep 85
 skinparam ArrowFontSize 10
+skinparam ArrowColor #444444
 skinparam component {
-  BorderThickness 1.4
+  FontSize 12
+  BorderThickness 1.3
+  BackgroundColor #F5F6F7
+  BorderColor #7F8C8D
+}
+skinparam component<<subsystem>> {
+  BackgroundColor #FBFCFD
+  BorderColor #34495E
   FontSize 13
 }
-skinparam package {
-  BorderColor #34495E
-  FontColor #2C3E50
-  FontStyle bold
-}
-skinparam interface {
+skinparam component<<external>> {
   BackgroundColor #FFFFFF
   BorderColor #555555
 }
+skinparam component<<database>> {
+  BackgroundColor #FFFFFF
+  BorderColor #555555
+}
+skinparam interface {
+  BackgroundColor #FFFFFF
+  BorderColor #444444
+  FontSize 10
+}
 skinparam note {
   BackgroundColor #FFFDE7
-  BorderColor #F1C40F
+  BorderColor #C9A800
+  FontSize 10
+}
+skinparam legend {
+  BackgroundColor #FFFFFF
+  BorderColor #999999
+  FontSize 10
 }
 
-skinparam component<<auth>> {
-  BackgroundColor #FDE8E8
-  BorderColor #E74C3C
+' ======================= Компоненти поза backend-підсистемою =======================
+component "BoardSync Frontend\n(React SPA)" as FE <<component>>
+component "Atlassian OAuth 2.0\n(auth.atlassian.com)" as ATL <<external>>
+component "Jira Cloud" as JC <<external>>
+component "nginx\n(reverse proxy)" as NGX <<component>>
+component "PostgreSQL" as PG <<database>>
+
+interface "HTTPS /api/v1/*" as I_HTTPS
+interface "WSS /socket.io/" as I_WSS
+interface "OAuth /authorize" as I_AUTHZ
+interface "OAuth /oauth/token" as I_TOKEN
+interface "Jira REST API v3" as I_JIRA
+interface "SQL" as I_SQL
+interface "REST API /api/v1" as I_REST
+interface "WS /realtime\n(Socket.IO)" as I_WS
+
+' надані (lollipop)
+ATL -left- I_AUTHZ
+ATL -down- I_TOKEN
+JC -down- I_JIRA
+NGX -up- I_HTTPS
+NGX -up- I_WSS
+PG -up- I_SQL
+
+' потрібні (socket) + assembly
+FE -right-( I_AUTHZ
+FE -down-( I_HTTPS
+FE -down-( I_WSS
+JC -down-( I_HTTPS
+
+' ======================= Backend: композитний компонент =======================
+component "BoardSync Backend" as BE <<subsystem>> {
+  portin "http" as P_HTTP
+  portin "jira" as P_JIRA
+  portin "oauth" as P_OAUTH
+  portout "db" as P_DB
+
+  component "Realtime\n<size:9>ns /realtime</size>" as RT <<component>> #E8F8F0;line:27AE60
+  component "Boards\n<size:9>/boards, /columns, /cards,</size>\n<size:9>/labels, /notifications</size>" as BOARDS <<component>> #E8F4FD;line:3498DB
+  component "Jira-Sync\n<size:9>/jira/*</size>" as JIRA <<component>> #FFF4E0;line:F39C12
+  component "Event Bus" as BUS <<component>>
+  component "Auth\n<size:9>/auth</size>" as AUTH <<component>> #FDE8E8;line:E74C3C
+  component "Health\n<size:9>/health</size>" as HEALTH <<component>>
+  component "Outbox" as OUTBOX <<component>>
+  component "TypeORM\nDataSource" as ORM <<component>>
+
+  interface "BoardAccess\n[BOARD_ACCESS]" as I_BA
+  interface "BoardsFacade\n[BOARDS_FACADE]" as I_BF
+  interface "AuthFacade\n[AUTH_FACADE]" as I_AF
+  interface "EventPublisher\n[EVENT_PUBLISHER]" as I_EP
+  interface "«event»\nDomainEvent → WS" as I_EV_RT
+  interface "«event»\ncard.moved, card.commented,\nboard/card.deleted" as I_EV_JIRA
+  interface "OutboxService" as I_OS
+  interface "OutboxWorker,\nHandlerRegistry" as I_OW
+  interface "OutboxHandler" as I_OH
+  interface "Repository<T>,\nDataSource" as I_REPO
+
+  ' --- інтерфейси модуля Boards ---
+  BOARDS -left- I_BA
+  RT -right-( I_BA
+  BOARDS -right- I_BF
+  JIRA -left-( I_BF
+
+  ' --- делегування: порти -> внутрішні компоненти ---
+  P_HTTP -down-> RT
+  P_HTTP -down-> BOARDS
+  P_HTTP -down-> JIRA
+  P_HTTP -down-> AUTH
+  P_HTTP -down-> HEALTH
+  JIRA -up-> P_JIRA
+  JIRA -up-> P_OAUTH
+  ORM -down-> P_DB
+
+  ' --- надані інтерфейси нижнього ряду ---
+  RT -down- I_EV_RT
+  JIRA -down- I_EV_JIRA
+  JIRA -down- I_OH
+  AUTH -up- I_AF
+  BUS -up- I_EP
+  OUTBOX -up- I_OS
+  OUTBOX -up- I_OW
+  ORM -up- I_REPO
+
+  ' --- потрібні інтерфейси (socket) ---
+  RT -down-( I_AF
+  BOARDS -down-( I_AF
+  JIRA -down-( I_AF
+  BOARDS -down-( I_EP
+  BOARDS -down-( I_OS
+  JIRA -down-( I_OS
+  JIRA -down-( I_OW
+  BUS -up-( I_EV_RT
+  BUS -up-( I_EV_JIRA
+  OUTBOX -up-( I_OH
+  AUTH -down-( I_REPO
+  BOARDS -down-( I_REPO
+  JIRA -down-( I_REPO
+  HEALTH -down-( I_REPO
+  OUTBOX -down-( I_REPO
 }
-skinparam component<<boards>> {
-  BackgroundColor #E8F4FD
-  BorderColor #3498DB
-}
-skinparam component<<jira>> {
-  BackgroundColor #FFF4E0
-  BorderColor #F39C12
-}
-skinparam component<<realtime>> {
-  BackgroundColor #E8F8F0
-  BorderColor #27AE60
-}
-skinparam component<<infra>> {
-  BackgroundColor #F2F2F2
-  BorderColor #7F8C8D
-}
 
-' ===== Клієнт (зверху) =====
-package "Клієнт" {
-  component "Frontend\n(React SPA)" as FE <<infra>>
-}
+' порти на межі підсистеми <-> зовнішні компоненти
+P_HTTP -up- I_REST
+P_HTTP -up- I_WS
+NGX -down-( I_REST
+NGX -down-( I_WS
+P_JIRA -up-( I_JIRA
+P_OAUTH -up-( I_TOKEN
+P_DB -down-( I_SQL
 
-' ===== Backend: порядок зліва направо підібраний так,\n     щоб більшість залежностей були між сусідами =====
-package "Backend — NestJS модульний моноліт\n(один процес, один Docker-контейнер)" as Backend {
+note as N_BUS
+  <b>Чому так моделюємо події.</b>
+  Event Bus <b>надає</b> EventPublisher (publish);
+  його потребує лише Boards — єдиний видавець.
+  Доставку подій шина виконує сама: викликає
+  @OnEvent-обробники. Тому «event»-інтерфейси
+  <b>надають</b> підписники (Realtime, Jira-Sync),
+  а шина їх <b>потребує</b>. Сокет на EventPublisher
+  у підписників був би хибним: вони publish
+  не викликають. Jira-Sync подій не публікує.
+end note
 
-  component "Auth Module\n[Денис]" as Auth <<auth>>
-  interface "REST\n/auth/*" as IAuth
-  Auth -down- IAuth
-
-  component "Jira-Sync Module\n[Едвард]" as Jira <<jira>>
-  interface "REST /jira/*\n(webhook)" as IJira
-  Jira -down- IJira
-
-  component "Boards & Cards\nModule [Павло]" as Boards <<boards>>
-  interface "REST /boards/*\n/cards/*" as IBoards
-  Boards -down- IBoards
-
-  component "Internal Event Bus\n(@nestjs/event-emitter)" as Bus <<infra>>
-  interface "pub/sub\ncard.moved" as IBus
-  Bus -down- IBus
-
-  component "Realtime Module\n[Кирило]" as RT <<realtime>>
-  interface "WS\n/realtime" as IRT
-  RT -down- IRT
-}
-
-' ===== Зовнішні системи (знизу, під тими, хто їх використовує) =====
-database "PostgreSQL\n(єдина БД,\nтаблиці по модулях)" as DB <<infra>>
-interface "SQL / TypeORM" as IDB
-DB -down- IDB
-
-component "Jira Cloud\n(зовнішня система)" as JiraCloud <<infra>>
-interface "Jira REST API v3\n+ Webhook" as IJC
-JiraCloud -down- IJC
-
-' ================= Залежності =================
-
-' -- Клієнт -> публічні REST/WS інтерфейси модулів (без підписів, дублюють ім'я інтерфейсу) --
-FE ..> IAuth
-FE ..> IJira
-FE ..> IBoards
-FE ..> IRT
-
-' -- Прямі внутрішні DI-залежності між модулями (без окремого інтерфейсу — пряма інʼєкція сервісу) --
-Jira ..> Auth
-Boards ..> Auth
-Jira ..> Boards
-
-' -- Залежність від БД --
-Auth ..> IDB
-Jira ..> IDB
-Boards ..> IDB
-
-' -- Залежність від зовнішньої Jira Cloud --
-Jira ..> IJC
-
-' -- Подієва взаємодія через Event Bus (тільки тут — fan-out до Realtime) --
-Boards .[#E67E22].> IBus : publish
-Jira .[#E67E22].> IBus : publish
-RT .[#E67E22].> IBus : subscribe
-
-note bottom of Bus
-  Подієва шина (помаранчеві стрілки) — лише для
-  fan-out "картку змінено → сповістити Realtime".
-  Решта міжмодульних залежностей (сірі стрілки) —
-  прямі виклики сервісів через DI.
+note as N_MISC
+  <b>Примітки до зв'язків</b>
+  • Auth реєструє JwtAuthGuard як APP_GUARD: JWT
+    перевіряється на всіх REST-маршрутах, крім @Public.
+  • BoardAccess оголошено в common/ports, реалізує
+    Boards (@Global BoardAccessModule) — Realtime
+    не імпортує модуль Boards.
+  • Boards пише рядок Outbox у тій самій транзакції;
+    OutboxWorker викликає OutboxHandler Jira-Sync.
+  • Jira Cloud викликає webhook POST /api/v1/jira/webhook;
+    після /authorize Atlassian повертає браузер
+    на SPA /jira/callback.
 end note
 
 legend right
   |= Позначення |= Значення |
-  | суцільна лінія + куля | компонент **надає** інтерфейс |
-  | сіра пунктирна стрілка | пряма залежність (DI / REST-виклик) |
-  | помаранчева пунктирна стрілка | залежність через Event Bus |
-  | колір компонента | модуль = зона відповідальності учасника команди |
+  | —○ куля (lollipop) | наданий інтерфейс |
+  | —( гніздо (socket) | потрібний інтерфейс |
+  | —( ○— | з'єднувач збирання (assembly) |
+  | □ на межі підсистеми | порт |
+  | □ —> | з'єднувач делегування (delegation) |
+  | [AUTH_FACADE] | DI-токен NestJS, за яким інжектиться інтерфейс |
+  | <back:#FDE8E8> Auth </back> | Денис |
+  | <back:#E8F4FD> Boards </back> | Павло |
+  | <back:#FFF4E0> Jira-Sync </back> | Едвард |
+  | <back:#E8F8F0> Realtime </back> | Кирило |
+  | <back:#F5F6F7> сірі </back> | спільне ядро (src/common), Health, TypeORM |
 endlegend
 
 @enduml

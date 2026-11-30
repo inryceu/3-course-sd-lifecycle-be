@@ -1,0 +1,11 @@
+== 03-sequence-jira-sync.puml: 173 items checked, not found: 0
+   call=30, class.method=3, dotted=11, dotted(segments)=1, event/dotted=4, external=4, file=7, header=2, identifier=89, literal=20, route=2
+== 04-state.puml: 96 items checked, not found: 0
+   call=9, class.method=12, dotted=5, event/dotted=6, external=1, file=3, identifier=40, literal=9, route=11
+== 05-sequence-oauth.puml: 137 items checked, not found: 0
+   call=16, class.method=2, dotted=9, dotted(segments)=2, external=9, file=9, header=1, identifier=75, literal=2, message=7, route=3, ui-text=2
+== 06-sequence-realtime.puml: 129 items checked, not found: 0
+   call=21, class.method=2, dotted=13, dotted(segments)=2, event/dotted=1, external=2, file=12, header=2, identifier=59, literal=13, route=2
+TOTAL: 535 items checked across 4 diagrams, not found: 0
+Exceptions, not checked: natural-language/product words: AES, API, BoardSync, FR, GCM, HMAC, HTTP, JWT, JavaScript, NestJS, OAuth, PKCE, PostgreSQL, REST, SPA, SocketIO, TypeORM, TypeScript, UML, URL, UUID, WS
+Exceptions, not checked: state names defined by diagram 04: DeadLetter, InSync, SyncPending

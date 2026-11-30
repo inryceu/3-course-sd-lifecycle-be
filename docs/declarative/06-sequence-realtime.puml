@@ -1,90 +1,158 @@
 @startuml 06-sequence-realtime
+' UML 2.5 sequence diagram: real-time delivery of a new comment to the other clients of a board
+' (FR-11, FR-10). Facts behind every message:
+'   backend  src/modules/realtime/presentation/realtime.gateway.ts (namespace /realtime, afterInit
+'              middleware, authenticate, handleJoin 'board:join', emitToRoom, isSocketOf)
+'            src/modules/realtime/application/board-events.listener.ts, rooms.ts (board:{id}, user:{id})
+'            src/modules/realtime/presentation/origin-socket.ts (X-Socket-Id, originSocketId)
+'            src/modules/auth/application/auth-facade.service.ts (AUTH_FACADE.verifyToken)
+'            src/modules/boards/application/board-access.service.ts (BOARD_ACCESS.canView, requireEditor)
+'            src/modules/boards/application/comments.service.ts (create, enqueueJiraMirror)
+'            src/common/events/event-emitter.publisher.ts, domain-events.ts (createEvent envelope)
+'            src/modules/jira-sync/application/jira-comment-sync.listener.ts
+'   frontend src/hooks/useWebSocket.ts, src/api/client.ts (X-Socket-Id),
+'            src/features/cards/CardComments.tsx (onMutate), src/features/boards/BoardPage.tsx
+' Arrows: ->  synchronous call / request (EventEmitterPublisher.publish awaits every @OnEvent
+'             listener, so the WS event leaves before the HTTP 201)
+'         ->> asynchronous message (Socket.IO emit, OutboxWorker.kick())
+'         --> return / response / acknowledgement
 !theme plain
-title BoardSync — Sequence: real-time розсилка оновлень (FR-11)
+title BoardSync — Діаграма послідовностей: real-time розсилка нового коментаря учасникам дошки (FR-11, FR-10)
 
 skinparam backgroundColor #FFFFFF
 skinparam shadowing false
-skinparam sequenceMessageAlign center
-skinparam ArrowColor #555555
+skinparam defaultFontName "DejaVu Sans"
+skinparam sequenceMessageAlign left
+skinparam responseMessageBelowArrow true
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 11
+skinparam ParticipantFontSize 12
+skinparam BoxFontSize 12
+skinparam maxMessageSize 320
+skinparam sequence {
+  LifeLineBorderColor #7F8C8D
+  LifeLineBackgroundColor #FFFFFF
+  ParticipantBorderColor #555555
+  BoxBorderColor #BBBBBB
+  GroupBorderColor #888888
+  GroupHeaderFontSize 11
+  DividerBackgroundColor #ECEFF1
+  DividerFontSize 13
+}
 skinparam note {
   BackgroundColor #FFFDE7
-  BorderColor #F1C40F
+  BorderColor #C9A800
+  FontSize 10
 }
 
-actor "Користувач A" as UA
-actor "Користувач B" as UB
-actor "Користувач C" as UC
+actor "Користувач A\n(автор)" as UA
+participant "Frontend A\nCardComments.tsx" as FEA
 
-boundary "Frontend A" as FEA
-boundary "Frontend B" as FEB
-boundary "Frontend C" as FEC
+box "boards — Павло" #E8F4FD
+  participant "CommentsService" as CMS
+  participant "BoardAccessService\n«BOARD_ACCESS»" as BA
+end box
 
-box "Backend" #F8F9FA
-  control "BoardsCardsService\n[Павло]" as Boards <<boards>>
-  control "EventBus" as Bus <<infra>>
-  control "RealtimeGateway\n[Кирило]" as RT <<realtime>>
+box "спільне ядро (src/common)" #F5F6F7
+  participant "OutboxService" as OS
+  participant "EventEmitterPublisher\n«EVENT_PUBLISHER»" as PUB
+  participant "OutboxWorker" as OW
+end box
+
+box "jira-sync — Едвард" #FFF4E0
+  participant "JiraCommentSync\nListener" as JCL
+end box
+
+box "realtime — Кирило" #E8F8F0
+  participant "BoardEventsListener" as BEL
+  participant "RealtimeGateway\nns /realtime" as RG
+end box
+
+box "auth — Денис" #FDE8E8
+  participant "AuthFacadeService\n«AUTH_FACADE»" as AF
 end box
 
 database "PostgreSQL" as DB
+participant "Frontend B\nuseWebSocket.ts /\nBoardPage.tsx" as FEB
+actor "Користувач B" as UB
 
 autonumber "<b>[0]"
 
-== Підписка (при відкритті дошки) ==
+== 1. Підключення до /realtime і вхід у кімнату дошки (так само робить і клієнт A) ==
 
-FEB -> RT : WS connect + subscribe\nroom = "board:{boardId}"
-activate RT
-RT -> RT : socket.join("board:{boardId}")
-deactivate RT
-FEC -> RT : WS connect + subscribe\nroom = "board:{boardId}"
-activate RT
-RT -> RT : socket.join("board:{boardId}")
-deactivate RT
-
-note over FEB, FEC
-  Користувачі B і C вже відкрили ту саму
-  дошку — їхні WS-з'єднання приєднані
-  до кімнати "board:{boardId}".
-end note
-
-== Оновлення картки користувачем A ==
-
-UA -> FEA : додає коментар до картки
-FEA -> Boards : POST /cards/{id}/comments\n{ text }
-activate Boards
-Boards -> DB : INSERT comment
-Boards -> Bus : publish("card.commented",\n{ cardId, boardId, comment })
-Boards --> FEA : 201 Created
-deactivate Boards
-FEA --> UA : показати коментар\n(оптимістичне оновлення)
-
-Bus -> RT : on("card.commented")
-activate RT
-RT -> RT : socket.to("board:{boardId}")\n.emit("card.commented", payload)
-
-par розсилка усім підписникам кімнати, крім автора
-  RT -> FEB : WS push: card.commented
-  activate FEB
-  FEB -> FEB : оновити стан картки\n(без перезавантаження, FR-11)
-  FEB --> UB : коментар з'явився миттєво
-  deactivate FEB
-else
-  RT -> FEC : WS push: card.commented
-  activate FEC
-  FEC -> FEC : оновити стан картки
-  FEC --> UC : коментар з'явився миттєво
-  deactivate FEC
+UB -> FEB ++ : відкриває дошку
+FEB -> RG ++ : Socket.IO handshake: io(WS_ORIGIN + '/realtime',\n{ auth: { token: accessToken } })
+RG -> RG : afterInit → namespace.use(middleware):\nauthenticate(socket)
+RG -> AF ++ : verifyToken(token)
+AF -> DB : SELECT users WHERE id = claims.sub
+AF --> RG -- : AuthUser | null
+alt токен невалідний або користувача немає
+  RG --> FEB : connect_error 'unauthorized'
+else токен валідний
+  RG -> RG : socket.data.userId = user.id;\ncloseOnExpiry(socket, exp);\nsocket.join('user:{userId}')
+  RG --> FEB -- : connect
+  FEB -> FEB : api.setSocketId(socket.id)\n(далі йде в заголовку X-Socket-Id)
+  FEB -> RG ++ : emit('board:join', { boardId }, ack)  (joinBoard)
+  RG -> BA ++ : canView(userId, boardId)
+  BA -> DB : SELECT board_memberships
+  BA --> RG -- : boolean
+  alt boardId не UUID
+    RG --> FEB : ack { ok: false, error: 'bad-request' }
+  else не учасник дошки
+    RG --> FEB : ack { ok: false, error: 'forbidden' }
+  else учасник
+    RG -> RG : client.join('board:{boardId}')
+    RG --> FEB -- : ack { ok: true }
+  end
 end
-deactivate RT
+deactivate FEB
 
-note right of RT
-  **FR-11 / NFR**: усі підписники кімнати
-  бачать зміну без перезавантаження сторінки;
-  автор (A) не отримує власне повідомлення
-  повторно — воно вже застосоване оптимістично.
-  Той самий канал "card.*" використовується і
-  для подій від Jira-Sync (див. діаграму
-  синхронізації) — Realtime не розрізняє
-  походження події.
+== 2. Користувач A додає коментар ==
+
+UA -> FEA ++ : вводить текст і надсилає
+FEA -> FEA : create.onMutate: показати тимчасовий\nкоментар 'temp-…' (оптимістично)
+FEA -> CMS ++ : POST /api/v1/cards/:cardId/comments { text }\nAuthorization: Bearer <JWT>, X-Socket-Id: {socket A}\n(JwtAuthGuard → CommentsController.create)
+CMS -> DB : SELECT cards WHERE id = :cardId
+CMS -> BA ++ : requireEditor(userId, boardId)
+BA --> CMS -- : BoardRole (Viewer → 403)
+alt card.jiraIssueKey ≠ null
+  CMS -> DB : BEGIN; INSERT comments
+  opt board.jiraProjectKey ≠ null (enqueueJiraMirror)
+    CMS -> OS ++ : enqueue(manager, { operation: 'ADD_COMMENT', payload: { commentId, jiraIssueKey, text } })
+    OS -> DB : INSERT INTO sync_outbox (status 'PENDING')
+    OS --> CMS -- : { id }
+  end
+  CMS -> DB : COMMIT (коментар і рядок outbox — одна транзакція)
+else картку не пов'язано з Jira
+  CMS -> DB : INSERT comments
+end
+CMS -> PUB ++ : publish(createEvent('card.commented',\n{ boardId, actorId, origin: 'user', payload: CommentSnapshot }))
+par розсилка підписникам події card.commented
+  PUB -> BEL ++ : onCardCommented(event)  «@OnEvent»
+  BEL -> BEL : originSocket(event): originSocketId() = X-Socket-Id\n∧ gateway.isSocketOf(socketId, actorId)
+  BEL -> RG ++ : emitToRoom('board:{boardId}', 'card.commented', event,\nexceptSocketId = socket A)
+  RG ->> FEB : card.commented\n{ type, boardId, actorId, origin, occurredAt, payload }
+  activate FEB
+  note left of RG : отримують усі сокети кімнати board:{boardId},\nкрім одного сокета з X-Socket-Id (інші вкладки A — так)
+  FEB -> FEB : on('card.commented', refreshComments):\nqueryClient.invalidateQueries(['comments'])
+  FEB --> UB : новий коментар без перезавантаження сторінки (FR-11)
+  deactivate FEB
+  RG --> BEL --
+  BEL --> PUB --
+else
+  PUB -> JCL ++ : onCardCommented(event)  «@OnEvent»
+  JCL ->> OW : kick()  (лише origin === 'user')
+  JCL --> PUB --
+end
+PUB --> CMS -- : (усі слухачі завершились — Promise.allSettled)
+CMS --> FEA -- : 201 Created CommentSnapshot
+FEA -> FEA : onSuccess: замінити 'temp-…' збереженим;\nonSettled: invalidateQueries
+FEA --> UA -- : коментар збережено
+note over FEB : після invalidateQueries відкритий список\nкоментарів B повторно завантажується:\nGET /api/v1/cards/:cardId/comments
+
+note over OS, JCL
+  Рядок ADD_COMMENT далі обробляє OutboxWorker → JiraCommentSyncService.handle
+  (POST /issue/{key}/comment у Jira) — той самий механізм outbox, що й на діаграмі 03.
 end note
 
 @enduml

@@ -1,0 +1,355 @@
+BoardSync class-diagram verification
+  code    : /home/claude/inryceu/3-course-sd-lifecycle-be (TypeScript 5.9.3, strictNullChecks=false)
+  diagram : /home/claude/inryceu/3-course-sd-lifecycle-be/docs/declarative/02-class.puml
+  sources : 10 files
+  compiler diagnostics in sources: 0
+  extractor warnings: none
+  compared statements (code side): 119 = classifier:13, package:13, attr:52, inherit:8, op:6, literal:11, link:16
+  parsed statements (diagram side): 74
+
+Per-classifier check:
+  FAIL BaseEntity               attrs=3 ops=0 literals=0  (5 diff)
+  FAIL UserEntity               attrs=3 ops=0 literals=0  (6 diff)
+  FAIL BoardMembershipEntity    attrs=5 ops=2 literals=0  (8 diff)
+  FAIL BoardEntity              attrs=6 ops=0 literals=0  (11 diff)
+  FAIL CardEntity               attrs=12 ops=1 literals=0  (18 diff)
+  FAIL BoardColumnEntity        attrs=6 ops=0 literals=0  (9 diff)
+  FAIL CommentEntity            attrs=5 ops=1 literals=0  (7 diff)
+  FAIL LabelEntity              attrs=5 ops=0 literals=0  (6 diff)
+  FAIL NotificationEntity       attrs=5 ops=0 literals=0  (7 diff)
+  FAIL BoardRole                attrs=0 ops=0 literals=3  (5 diff)
+  FAIL ColumnType               attrs=0 ops=0 literals=4  (6 diff)
+  FAIL NotificationType         attrs=0 ops=0 literals=4  (6 diff)
+  FAIL board-role               attrs=2 ops=2 literals=0  (6 diff)
+
+Relationships:
+  FAIL inherit BaseEntity <|-- UserEntity
+  FAIL inherit BaseEntity <|-- BoardMembershipEntity
+  FAIL inherit BaseEntity <|-- BoardEntity
+  FAIL inherit BaseEntity <|-- CardEntity
+  FAIL inherit BaseEntity <|-- BoardColumnEntity
+  FAIL inherit BaseEntity <|-- CommentEntity
+  FAIL inherit BaseEntity <|-- LabelEntity
+  FAIL inherit BaseEntity <|-- NotificationEntity
+  FAIL composition BoardEntity[+board 1] -- BoardMembershipEntity[+memberships 0..*]
+  FAIL composition BoardColumnEntity[+column 1] -- CardEntity[+cards 0..*]
+  FAIL association CardEntity[+cards 0..*] -- LabelEntity[+labels 0..*] : <<@JoinTable>> card_labels
+  FAIL composition BoardEntity[+board 1] -- BoardColumnEntity[+columns 0..*]
+  FAIL composition CardEntity[+card 1] -- CommentEntity[+comments 0..*]
+  FAIL composition BoardEntity[+board 1] -- LabelEntity[+labels 0..*]
+  FAIL link BoardMembershipEntity ..> UserEntity : <<id-ref>> +userId 1
+  FAIL link CardEntity ..> BoardEntity : <<id-ref>> +boardId 1
+  FAIL link CardEntity ..> UserEntity : <<id-ref>> +assigneeId 0..1
+  FAIL link CommentEntity ..> UserEntity : <<id-ref>> +authorId 1
+  FAIL link NotificationEntity ..> UserEntity : <<id-ref>> +recipientId 1
+  FAIL link NotificationEntity ..> BoardEntity : <<id-ref>> +boardId 1
+  FAIL link BoardMembershipEntity ..> BoardRole : <<use>> role
+  FAIL link BoardColumnEntity ..> ColumnType : <<use>> type
+  FAIL link NotificationEntity ..> NotificationType : <<use>> type
+  FAIL link BoardMembershipEntity ..> board-role : <<call>> roleCanEdit, roleCanManage
+
+Differences:
+  [MISSING (in code, not on diagram)] attr BaseEntity.createdAt
+      code   : + createdAt : Date
+  [MISSING (in code, not on diagram)] attr BaseEntity.id
+      code   : + id : string
+  [MISSING (in code, not on diagram)] attr BaseEntity.updatedAt
+      code   : + updatedAt : Date
+  [MISSING (in code, not on diagram)] attr BoardColumnEntity.board
+      code   : + board : BoardEntity
+  [MISSING (in code, not on diagram)] attr BoardColumnEntity.boardId
+      code   : + boardId : string
+  [MISSING (in code, not on diagram)] attr BoardColumnEntity.cards
+      code   : + cards : CardEntity[]
+  [EXTRA (on diagram, not in code)] attr BoardColumnEntity.id
+      diagram: + id : UUID
+  [MISMATCH] attr BoardColumnEntity.position
+      code   : + position : number
+      diagram: + position : int
+  [MISSING (in code, not on diagram)] attr BoardEntity.columns
+      code   : + columns : BoardColumnEntity[]
+  [EXTRA (on diagram, not in code)] attr BoardEntity.createdAt
+      diagram: + createdAt : Date
+  [MISSING (in code, not on diagram)] attr BoardEntity.description
+      code   : + description : string | null
+  [EXTRA (on diagram, not in code)] attr BoardEntity.id
+      diagram: + id : UUID
+  [MISMATCH] attr BoardEntity.jiraProjectKey
+      code   : + jiraProjectKey : string | null
+      diagram: + jiraProjectKey : string?
+  [MISSING (in code, not on diagram)] attr BoardEntity.labels
+      code   : + labels : LabelEntity[]
+  [MISSING (in code, not on diagram)] attr BoardEntity.memberships
+      code   : + memberships : BoardMembershipEntity[]
+  [MISSING (in code, not on diagram)] attr BoardMembershipEntity.board
+      code   : + board? : BoardEntity
+  [MISSING (in code, not on diagram)] attr BoardMembershipEntity.boardId
+      code   : + boardId : string
+  [EXTRA (on diagram, not in code)] attr BoardMembershipEntity.id
+      diagram: + id : UUID
+  [MISMATCH] attr BoardMembershipEntity.invitedAt
+      code   : + <<get>> invitedAt : Date {readOnly}
+      diagram: + invitedAt : Date
+  [MISSING (in code, not on diagram)] attr BoardMembershipEntity.userId
+      code   : + userId : string
+  [MISSING (in code, not on diagram)] attr CardEntity.assigneeId
+      code   : + assigneeId : string | null
+  [MISSING (in code, not on diagram)] attr CardEntity.boardId
+      code   : + boardId : string
+  [MISSING (in code, not on diagram)] attr CardEntity.column
+      code   : + column? : BoardColumnEntity
+  [MISSING (in code, not on diagram)] attr CardEntity.columnId
+      code   : + columnId : string
+  [MISSING (in code, not on diagram)] attr CardEntity.comments
+      code   : + comments : CommentEntity[]
+  [EXTRA (on diagram, not in code)] attr CardEntity.createdAt
+      diagram: + createdAt : Date
+  [MISMATCH] attr CardEntity.deadline
+      code   : + deadline : Date | null
+      diagram: + deadline : Date?
+  [MISMATCH] attr CardEntity.description
+      code   : + description : string | null
+      diagram: + description : string
+  [EXTRA (on diagram, not in code)] attr CardEntity.id
+      diagram: + id : UUID
+  [MISMATCH] attr CardEntity.jiraIssueKey
+      code   : + jiraIssueKey : string | null
+      diagram: + jiraIssueKey : string?
+  [MISSING (in code, not on diagram)] attr CardEntity.labels
+      code   : + labels : LabelEntity[]
+  [MISSING (in code, not on diagram)] attr CardEntity.position
+      code   : + position : number
+  [MISSING (in code, not on diagram)] attr CardEntity.reminderSentAt
+      code   : + reminderSentAt : Date | null
+  [MISSING (in code, not on diagram)] attr CommentEntity.authorId
+      code   : + authorId : string
+  [MISSING (in code, not on diagram)] attr CommentEntity.card
+      code   : + card? : CardEntity
+  [MISSING (in code, not on diagram)] attr CommentEntity.cardId
+      code   : + cardId : string
+  [EXTRA (on diagram, not in code)] attr CommentEntity.createdAt
+      diagram: + createdAt : Date
+  [EXTRA (on diagram, not in code)] attr CommentEntity.id
+      diagram: + id : UUID
+  [MISSING (in code, not on diagram)] attr LabelEntity.board
+      code   : + board? : BoardEntity
+  [MISSING (in code, not on diagram)] attr LabelEntity.boardId
+      code   : + boardId : string
+  [MISSING (in code, not on diagram)] attr LabelEntity.cards
+      code   : + cards? : CardEntity[]
+  [EXTRA (on diagram, not in code)] attr LabelEntity.id
+      diagram: + id : UUID
+  [MISSING (in code, not on diagram)] attr NotificationEntity.boardId
+      code   : + boardId : string
+  [MISSING (in code, not on diagram)] attr NotificationEntity.payload
+      code   : + payload : Record<string, unknown>
+  [MISSING (in code, not on diagram)] attr NotificationEntity.readAt
+      code   : + readAt : Date | null
+  [MISSING (in code, not on diagram)] attr NotificationEntity.recipientId
+      code   : + recipientId : string
+  [MISSING (in code, not on diagram)] attr NotificationEntity.type
+      code   : + type : NotificationType
+  [EXTRA (on diagram, not in code)] attr UserEntity.createdAt
+      diagram: + createdAt : Date
+  [EXTRA (on diagram, not in code)] attr UserEntity.id
+      diagram: + id : UUID
+  [MISMATCH] attr UserEntity.passwordHash
+      code   : + passwordHash : string
+      diagram: - passwordHash : string
+  [MISSING (in code, not on diagram)] attr board-role.DEFAULT_COLUMNS
+      code   : {static} + DEFAULT_COLUMNS : ReadonlyArray<{ title: string; type: ColumnType }> {readOnly}
+  [MISSING (in code, not on diagram)] attr board-role.MIN_COLUMNS
+      code   : {static} + MIN_COLUMNS : 3 = 3 {readOnly}
+  [MISSING (in code, not on diagram)] classifier BaseEntity
+      code   : abstract class BaseEntity
+  [MISMATCH] classifier BoardColumnEntity
+      code   : class BoardColumnEntity <<Entity("columns")>>
+      diagram: class BoardColumnEntity <<entity>>
+  [MISMATCH] classifier BoardEntity
+      code   : class BoardEntity <<Entity("boards")>>
+      diagram: class BoardEntity <<entity>>
+  [MISMATCH] classifier BoardMembershipEntity
+      code   : class BoardMembershipEntity <<Entity("board_memberships")>>
+      diagram: class BoardMembershipEntity <<entity>>
+  [MISMATCH] classifier BoardRole
+      code   : enum BoardRole <<enumeration>>
+      diagram: enum BoardRole <<>>
+  [MISMATCH] classifier CardEntity
+      code   : class CardEntity <<Entity("cards")>>
+      diagram: class CardEntity <<entity>>
+  [MISMATCH] classifier ColumnType
+      code   : enum ColumnType <<enumeration>>
+      diagram: enum ColumnType <<>>
+  [MISMATCH] classifier CommentEntity
+      code   : class CommentEntity <<Entity("comments")>>
+      diagram: class CommentEntity <<entity>>
+  [MISMATCH] classifier LabelEntity
+      code   : class LabelEntity <<Entity("labels")>>
+      diagram: class LabelEntity <<entity>>
+  [MISSING (in code, not on diagram)] classifier NotificationEntity
+      code   : class NotificationEntity <<Entity("notifications")>>
+  [MISSING (in code, not on diagram)] classifier NotificationType
+      code   : enum NotificationType <<enumeration>> [TS union type]
+  [MISMATCH] classifier UserEntity
+      code   : class UserEntity <<Entity("users")>>
+      diagram: class UserEntity <<entity>>
+  [MISSING (in code, not on diagram)] classifier board-role
+      code   : class "board-role" <<utility>>
+  [MISSING (in code, not on diagram)] inherit BaseEntity <|-- BoardColumnEntity
+      code   : inherit BaseEntity <|-- BoardColumnEntity
+  [MISSING (in code, not on diagram)] inherit BaseEntity <|-- BoardEntity
+      code   : inherit BaseEntity <|-- BoardEntity
+  [MISSING (in code, not on diagram)] inherit BaseEntity <|-- BoardMembershipEntity
+      code   : inherit BaseEntity <|-- BoardMembershipEntity
+  [MISSING (in code, not on diagram)] inherit BaseEntity <|-- CardEntity
+      code   : inherit BaseEntity <|-- CardEntity
+  [MISSING (in code, not on diagram)] inherit BaseEntity <|-- CommentEntity
+      code   : inherit BaseEntity <|-- CommentEntity
+  [MISSING (in code, not on diagram)] inherit BaseEntity <|-- LabelEntity
+      code   : inherit BaseEntity <|-- LabelEntity
+  [MISSING (in code, not on diagram)] inherit BaseEntity <|-- NotificationEntity
+      code   : inherit BaseEntity <|-- NotificationEntity
+  [MISSING (in code, not on diagram)] inherit BaseEntity <|-- UserEntity
+      code   : inherit BaseEntity <|-- UserEntity
+  [MISSING (in code, not on diagram)] link BoardColumnEntity ..> ColumnType : <<use>> type
+      code   : link BoardColumnEntity ..> ColumnType : <<use>> type
+  [MISSING (in code, not on diagram)] link BoardMembershipEntity ..> BoardRole : <<use>> role
+      code   : link BoardMembershipEntity ..> BoardRole : <<use>> role
+  [MISSING (in code, not on diagram)] link BoardMembershipEntity ..> UserEntity : <<id-ref>> +userId 1
+      code   : link BoardMembershipEntity ..> UserEntity : <<id-ref>> +userId 1
+  [MISSING (in code, not on diagram)] link BoardMembershipEntity ..> board-role : <<call>> roleCanEdit, roleCanManage
+      code   : link BoardMembershipEntity ..> board-role : <<call>> roleCanEdit, roleCanManage
+  [MISSING (in code, not on diagram)] link CardEntity ..> BoardEntity : <<id-ref>> +boardId 1
+      code   : link CardEntity ..> BoardEntity : <<id-ref>> +boardId 1
+  [MISSING (in code, not on diagram)] link CardEntity ..> UserEntity : <<id-ref>> +assigneeId 0..1
+      code   : link CardEntity ..> UserEntity : <<id-ref>> +assigneeId 0..1
+  [MISSING (in code, not on diagram)] link CommentEntity ..> UserEntity : <<id-ref>> +authorId 1
+      code   : link CommentEntity ..> UserEntity : <<id-ref>> +authorId 1
+  [MISSING (in code, not on diagram)] link NotificationEntity ..> BoardEntity : <<id-ref>> +boardId 1
+      code   : link NotificationEntity ..> BoardEntity : <<id-ref>> +boardId 1
+  [MISSING (in code, not on diagram)] link NotificationEntity ..> NotificationType : <<use>> type
+      code   : link NotificationEntity ..> NotificationType : <<use>> type
+  [MISSING (in code, not on diagram)] link NotificationEntity ..> UserEntity : <<id-ref>> +recipientId 1
+      code   : link NotificationEntity ..> UserEntity : <<id-ref>> +recipientId 1
+  [EXTRA (on diagram, not in code)] link association BoardColumnEntity[1] -- ColumnType[1]
+      diagram: association BoardColumnEntity[1] -- ColumnType[1]
+  [EXTRA (on diagram, not in code)] link association BoardEntity[1] -- BoardMembershipEntity[0..*]
+      diagram: association BoardEntity[1] -- BoardMembershipEntity[0..*]
+  [EXTRA (on diagram, not in code)] link association BoardMembershipEntity[0..*] -- BoardRole[1]
+      diagram: association BoardMembershipEntity[0..*] -- BoardRole[1]
+  [EXTRA (on diagram, not in code)] link association BoardMembershipEntity[0..*] -- UserEntity[1]
+      diagram: association BoardMembershipEntity[0..*] -- UserEntity[1]
+  [MISSING (in code, not on diagram)] link association CardEntity[+cards 0..*] -- LabelEntity[+labels 0..*]
+      code   : association CardEntity[+cards 0..*] -- LabelEntity[+labels 0..*] : <<@JoinTable>> card_labels
+  [EXTRA (on diagram, not in code)] link association CardEntity[0..*] -- LabelEntity[0..*]
+      diagram: association CardEntity[0..*] -- LabelEntity[0..*]
+  [EXTRA (on diagram, not in code)] link association CardEntity[0..*] -- UserEntity[0..1]
+      diagram: association CardEntity[0..*] -- UserEntity[0..1]
+  [EXTRA (on diagram, not in code)] link association CommentEntity[0..*] -- UserEntity[1]
+      diagram: association CommentEntity[0..*] -- UserEntity[1]
+  [MISSING (in code, not on diagram)] link composition BoardColumnEntity[+column 1] -- CardEntity[+cards 0..*]
+      code   : composition BoardColumnEntity[+column 1] -- CardEntity[+cards 0..*]
+  [EXTRA (on diagram, not in code)] link composition BoardColumnEntity[1] -- CardEntity[0..*]
+      diagram: composition BoardColumnEntity[1] -- CardEntity[0..*]
+  [MISSING (in code, not on diagram)] link composition BoardEntity[+board 1] -- BoardColumnEntity[+columns 0..*]
+      code   : composition BoardEntity[+board 1] -- BoardColumnEntity[+columns 0..*]
+  [MISSING (in code, not on diagram)] link composition BoardEntity[+board 1] -- BoardMembershipEntity[+memberships 0..*]
+      code   : composition BoardEntity[+board 1] -- BoardMembershipEntity[+memberships 0..*]
+  [MISSING (in code, not on diagram)] link composition BoardEntity[+board 1] -- LabelEntity[+labels 0..*]
+      code   : composition BoardEntity[+board 1] -- LabelEntity[+labels 0..*]
+  [EXTRA (on diagram, not in code)] link composition BoardEntity[1] -- BoardColumnEntity[1..*]
+      diagram: composition BoardEntity[1] -- BoardColumnEntity[1..*]
+  [MISSING (in code, not on diagram)] link composition CardEntity[+card 1] -- CommentEntity[+comments 0..*]
+      code   : composition CardEntity[+card 1] -- CommentEntity[+comments 0..*]
+  [EXTRA (on diagram, not in code)] link composition CardEntity[1] -- CommentEntity[0..*]
+      diagram: composition CardEntity[1] -- CommentEntity[0..*]
+  [MISMATCH] literal BoardRole.ADMIN
+      code   : ADMIN = "ADMIN"
+      diagram: ADMIN
+  [MISMATCH] literal BoardRole.MEMBER
+      code   : MEMBER = "MEMBER"
+      diagram: MEMBER
+  [MISMATCH] literal BoardRole.VIEWER
+      code   : VIEWER = "VIEWER"
+      diagram: VIEWER
+  [MISMATCH] literal ColumnType.DONE
+      code   : DONE = "DONE"
+      diagram: DONE
+  [MISMATCH] literal ColumnType.IN_PROGRESS
+      code   : IN_PROGRESS = "IN_PROGRESS"
+      diagram: IN_PROGRESS
+  [MISMATCH] literal ColumnType.REVIEW
+      code   : REVIEW = "REVIEW"
+      diagram: REVIEW
+  [MISMATCH] literal ColumnType.TODO
+      code   : TODO = "TODO"
+      diagram: TODO
+  [MISSING (in code, not on diagram)] literal NotificationType."board.invited"
+      code   : "board.invited"
+  [MISSING (in code, not on diagram)] literal NotificationType."deadline.reminder"
+      code   : "deadline.reminder"
+  [MISSING (in code, not on diagram)] literal NotificationType."jira.conflict"
+      code   : "jira.conflict"
+  [MISSING (in code, not on diagram)] literal NotificationType."jira.sync.failed"
+      code   : "jira.sync.failed"
+  [EXTRA (on diagram, not in code)] op BoardColumnEntity.addCard
+      diagram: + addCard(card : Card) : void
+  [EXTRA (on diagram, not in code)] op BoardColumnEntity.reorder
+      diagram: + reorder(newPosition : int) : void
+  [EXTRA (on diagram, not in code)] op BoardEntity.addColumn
+      diagram: + addColumn(title : string) : Column
+  [EXTRA (on diagram, not in code)] op BoardEntity.inviteMember
+      diagram: + inviteMember(user : User, role : BoardRole) : void
+  [MISSING (in code, not on diagram)] op BoardMembershipEntity.canManage
+      code   : + canManage() : boolean
+  [EXTRA (on diagram, not in code)] op CardEntity.addLabel
+      diagram: + addLabel(label : Label) : void
+  [EXTRA (on diagram, not in code)] op CardEntity.assign
+      diagram: + assign(user : User) : void
+  [MISMATCH] op CardEntity.moveTo
+      code   : + moveTo(target : { id: string; boardId: string }, position : number) : void
+      diagram: + moveTo(column : Column) : void
+  [EXTRA (on diagram, not in code)] op UserEntity.comparePassword
+      diagram: + comparePassword(raw : string) : boolean
+  [MISSING (in code, not on diagram)] op board-role.roleCanEdit
+      code   : {static} + roleCanEdit(role : BoardRole) : boolean
+  [MISSING (in code, not on diagram)] op board-role.roleCanManage
+      code   : {static} + roleCanManage(role : BoardRole) : boolean
+  [MISSING (in code, not on diagram)] package BaseEntity
+      code   : common
+  [MISMATCH] package BoardColumnEntity
+      code   : boards/infrastructure/persistence
+      diagram: boards-cards
+  [MISMATCH] package BoardEntity
+      code   : boards/infrastructure/persistence
+      diagram: boards-cards
+  [MISMATCH] package BoardMembershipEntity
+      code   : boards/infrastructure/persistence
+      diagram: boards-cards
+  [MISMATCH] package BoardRole
+      code   : boards/domain
+      diagram: boards-cards
+  [MISMATCH] package CardEntity
+      code   : boards/infrastructure/persistence
+      diagram: boards-cards
+  [MISMATCH] package ColumnType
+      code   : boards/domain
+      diagram: boards-cards
+  [MISMATCH] package CommentEntity
+      code   : boards/infrastructure/persistence
+      diagram: boards-cards
+  [MISMATCH] package LabelEntity
+      code   : boards/infrastructure/persistence
+      diagram: boards-cards
+  [MISSING (in code, not on diagram)] package NotificationEntity
+      code   : boards/infrastructure/persistence
+  [MISSING (in code, not on diagram)] package NotificationType
+      code   : boards/infrastructure/persistence
+  [MISMATCH] package UserEntity
+      code   : auth
+      diagram: boards-cards
+  [MISSING (in code, not on diagram)] package board-role
+      code   : boards/domain
+
+TOTAL DIFFERENCES: 134
+RESULT: FAIL
